@@ -2,6 +2,15 @@
     "version": "2.0.0",
     "tasks": [
         {
+            "label": "build-webui",
+            "type": "npm",
+            "script": "build",
+            "path": "webui",
+            "group": "build",
+            "problemMatcher": [],
+            "detail": "Build the embedded graph WebUI"
+        },
+        {
             "label": "ensure-defaults-live",
             "type": "shell",
             "command": "ZEROPOINT_ROOT_PATH=${workspaceFolder} ZEROPOINT_MODE=live ZP_MODULE_STORAGE=${workspaceFolder}/data/modules bash ${workspaceFolder}/scripts/ensure-defaults.sh",
@@ -14,6 +23,15 @@
             "command": "ZEROPOINT_ROOT_PATH=${workspaceFolder} ZEROPOINT_MODE=mock ZP_MODULE_STORAGE=${workspaceFolder}/data/modules bash ${workspaceFolder}/scripts/ensure-defaults.sh",
             "problemMatcher": [],
             "detail": "Seed an empty SQLite graph through the mock CLI/API path"
+        },
+        {
+            "label": "prepare-agent-live",
+            "dependsOrder": "sequence",
+            "dependsOn": [
+                "build-webui",
+                "ensure-defaults-live"
+            ],
+            "problemMatcher": []
         },
         {
             "label": "wait-for-agent",

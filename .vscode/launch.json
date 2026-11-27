@@ -16,7 +16,7 @@
                 "ZEROPOINT_MODE": "live",
                 "ZP_MODULE_STORAGE": "${workspaceFolder}/modules"
             },
-            "preLaunchTask": "ensure-defaults-live",
+            "preLaunchTask": "prepare-agent-live",
             "args": [
                 "serve",
                 "--host",

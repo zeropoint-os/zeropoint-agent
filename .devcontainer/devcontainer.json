@@ -11,6 +11,9 @@
 	"initializeCommand": "bash .devcontainer/init.sh",
 	"features": {
 		"ghcr.io/devcontainers/features/docker-in-docker:2": {},
+		"ghcr.io/devcontainers/features/node:1": {
+			"version": "22"
+		},
 		"ghcr.io/nils-geistmann/devcontainers-features/create-remote-user:0": {
 			"passwordLessSudo": true
 		}
@@ -28,7 +31,7 @@
 			]
 		}
 	},
-	"postCreateCommand": "pip install -e .",
+	"postCreateCommand": "pip install -e . && cd webui && npm ci --no-audit --no-fund && npx playwright install --with-deps chromium",
 	"postStartCommand": "bash .devcontainer/postStartCommand.sh",
 	"containerEnv": {
 		"ZP_MODULE_STORAGE": "${containerWorkspaceFolder}/modules",

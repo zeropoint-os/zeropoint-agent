@@ -161,11 +161,11 @@ def create_app() -> FastAPI:
     app.include_router(meta.router)
     app.include_router(events.router)
 
-    webui_dir = Path(__file__).resolve().parents[2] / "webui"
-    if webui_dir.is_dir():
+    webui_dist = Path(os.environ.get("ZEROPOINT_WEBUI_DIST", "webui/dist"))
+    if webui_dist.is_dir():
         app.mount(
             "/",
-            StaticFiles(directory=webui_dir, html=True),
+            StaticFiles(directory=webui_dist, html=True),
             name="webui",
         )
 
