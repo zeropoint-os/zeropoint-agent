@@ -1,20 +1,33 @@
 #!/usr/bin/env bash
 # Host-side devcontainer initializeCommand.
 #
-# Generates the ignored Compose override used for host-specific settings:
-#   - worktree Git metadata mounted at the same absolute host path; and
-#   - NVIDIA runtime/device reservations when the host Docker daemon exposes
-#     the nvidia runtime.
-#
-# A normal CPU-only clone receives a no-op override. Idempotent and safe to
-# re-run. See wiki: patterns/devcontainer-worktree-git-mount.
+# Chooses a host-visible Agent/WebUI port and generates the ignored Compose
+# override used for host-specific worktree and NVIDIA settings.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WS_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 OUT="$SCRIPT_DIR/docker-compose.worktree.yml"
 TEMPLATE="$SCRIPT_DIR/docker-compose.worktree.yml.in"
+PORTS_ENV="$SCRIPT_DIR/ports.env"
 GIT_PATH="$WS_DIR/.git"
+
+pick_port() {
+  local port
+  for port in 2370 2371 2372 2373 2374 2375 2376 2377 2378 2379; do
+    if ! command -v ss >/dev/null 2>&1 \
+        || ! ss -tln "sport = :$port" 2>/dev/null | grep -q LISTEN; then
+      echo "$port"
+      return
+    fi
+  done
+
+  python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()'
+}
+
+agent_port="$(pick_port)"
+printf 'ZEROPOINT_AGENT_PORT=%s\n' "$agent_port" > "$PORTS_ENV"
+echo "[init] Agent/WebUI port: $agent_port (written to .devcontainer/ports.env)"
 
 main_git=""
 if [ -f "$GIT_PATH" ]; then

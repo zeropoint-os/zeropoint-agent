@@ -16,6 +16,13 @@
             "detail": "Seed an empty SQLite graph through the mock CLI/API path"
         },
         {
+            "label": "wait-for-agent",
+            "type": "shell",
+            "command": "set -a; source '${workspaceFolder}/.devcontainer/ports.env'; set +a; until curl -fsS \"http://127.0.0.1:$ZEROPOINT_AGENT_PORT/api/health\" >/dev/null; do sleep 0.25; done",
+            "problemMatcher": [],
+            "detail": "Wait for the Agent on the host-selected port before opening the WebUI"
+        },
+        {
             "label": "Reset zeropoint",
             "type": "shell",
             "command": "bash ${workspaceFolder}/scripts/reset.sh",
@@ -46,8 +53,8 @@
         {
             "label": "Check agent API",
             "type": "shell",
-            "command": "curl -fsS http://127.0.0.1:2370/api/health | python -m json.tool",
-            "detail": "Read the running agent health endpoint",
+            "command": "set -a; source '${workspaceFolder}/.devcontainer/ports.env'; set +a; curl -fsS \"http://127.0.0.1:$ZEROPOINT_AGENT_PORT/api/health\" | python -m json.tool",
+            "detail": "Read the running Agent health endpoint on the host-selected port",
             "problemMatcher": []
         },
         {

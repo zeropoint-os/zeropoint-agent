@@ -23,7 +23,8 @@
 			"extensions": [
 				"ms-python.python",
 				"ms-python.debugpy",
-				"qwtel.sqlite-viewer"
+				"qwtel.sqlite-viewer",
+				"augustocdias.tasks-shell-input"
 			]
 		}
 	},
@@ -32,20 +33,5 @@
 	"containerEnv": {
 		"ZP_MODULE_STORAGE": "${containerWorkspaceFolder}/modules",
 		"ZEROPOINT_MODE": "live"
-	},
-	"forwardPorts": [80, 443, 2370],
-	"portsAttributes": {
-		"80": {
-			"label": "Envoy HTTP",
-			"onAutoForward": "notify"
-		},
-		"443": {
-			"label": "Envoy HTTPS",
-			"onAutoForward": "notify"
-		},
-		"2370": {
-			"label": "ZeroPoint Agent API",
-			"onAutoForward": "notify"
-		}
 	}
 }

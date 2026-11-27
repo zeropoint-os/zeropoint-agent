@@ -3,6 +3,7 @@
 set -euo pipefail
 
 WORKSPACE_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+export PATH="$HOME/.local/bin:$PATH"
 export ZEROPOINT_ROOT_PATH="${ZEROPOINT_ROOT_PATH:-$WORKSPACE_ROOT}"
 export ZP_MODULE_STORAGE="${ZP_MODULE_STORAGE:-$WORKSPACE_ROOT/data/modules}"
 export ZEROPOINT_AGENT_LOCAL=1

@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI
+from fastapi.staticfiles import StaticFiles
 
 from zeropoint_agent.agent_discovery import AgentAdvertiser
 from zeropoint_agent.dag import DAG
@@ -159,6 +160,14 @@ def create_app() -> FastAPI:
     app.include_router(runs.router)
     app.include_router(meta.router)
     app.include_router(events.router)
+
+    webui_dir = Path(__file__).resolve().parents[2] / "webui"
+    if webui_dir.is_dir():
+        app.mount(
+            "/",
+            StaticFiles(directory=webui_dir, html=True),
+            name="webui",
+        )
 
     async def _init():
         store_path = os.environ.get("ZEROPOINT_ROOT_PATH", ".")
