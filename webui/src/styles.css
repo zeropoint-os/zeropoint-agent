@@ -328,13 +328,6 @@ html, body, #root {
     line-height: 1.4;
 }
 
-.tile-status {
-    font-size: 11px;
-    font-weight: 400;
-    color: var(--fg-dim);
-    margin-top: 8px;
-}
-
 /* --- Add tile (last cell in a writable namespace's children grid) --- */
 .tile-add {
     background: transparent;

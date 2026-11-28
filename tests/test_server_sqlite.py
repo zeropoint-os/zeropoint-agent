@@ -89,6 +89,20 @@ class ServerSQLiteTests(unittest.TestCase):
                     self.assertIn("hardware/usbs", node_ids)
                     self.assertIn("hardware/pcis", node_ids)
                     self.assertIn("hardware/system", node_ids)
+                    settings = client.get("/api/graph/nodes/settings").json()
+                    self.assertEqual(
+                        settings["config"]["description"],
+                        "Global configuration and detected system values.",
+                    )
+                    namespace_schema = client.get(
+                        "/api/node-types/namespace"
+                    ).json()
+                    description_field = next(
+                        field for field in namespace_schema["fields"]
+                        if field["name"] == "description"
+                    )
+                    self.assertFalse(description_field["required"])
+                    self.assertTrue(description_field["nullable"])
                     startup = app.state.graph_runner.describe(
                         app.state.startup_run.id
                     )

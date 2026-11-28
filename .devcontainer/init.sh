@@ -13,21 +13,48 @@ PORTS_ENV="$SCRIPT_DIR/ports.env"
 GIT_PATH="$WS_DIR/.git"
 
 pick_port() {
-  local port
+  local port excluded conflict
   for port in 2370 2371 2372 2373 2374 2375 2376 2377 2378 2379; do
-    if ! command -v ss >/dev/null 2>&1 \
-        || ! ss -tln "sport = :$port" 2>/dev/null | grep -q LISTEN; then
+    conflict=false
+    for excluded in "$@"; do
+      if [ "$port" = "$excluded" ]; then
+        conflict=true
+        break
+      fi
+    done
+    if [ "$conflict" = false ] \
+        && { ! command -v ss >/dev/null 2>&1 \
+             || ! ss -tln "sport = :$port" 2>/dev/null | grep -q LISTEN; }; then
       echo "$port"
       return
     fi
   done
 
-  python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()'
+  while true; do
+    port="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
+    conflict=false
+    for excluded in "$@"; do
+      if [ "$port" = "$excluded" ]; then
+        conflict=true
+        break
+      fi
+    done
+    if [ "$conflict" = false ]; then
+      echo "$port"
+      return
+    fi
+  done
 }
 
 agent_port="$(pick_port)"
-printf 'ZEROPOINT_AGENT_PORT=%s\n' "$agent_port" > "$PORTS_ENV"
-echo "[init] Agent/WebUI port: $agent_port (written to .devcontainer/ports.env)"
+webui_test_port="$(pick_port "$agent_port")"
+test_xds_port="$(pick_port "$agent_port" "$webui_test_port")"
+cat > "$PORTS_ENV" <<EOF
+ZEROPOINT_AGENT_PORT=$agent_port
+ZEROPOINT_WEBUI_TEST_PORT=$webui_test_port
+ZEROPOINT_TEST_XDS_PORT=$test_xds_port
+EOF
+echo "[init] Agent/WebUI port: $agent_port; test Agent port: $webui_test_port; test xDS port: $test_xds_port (written to .devcontainer/ports.env)"
 
 main_git=""
 if [ -f "$GIT_PATH" ]; then

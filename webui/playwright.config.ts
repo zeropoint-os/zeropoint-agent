@@ -1,7 +1,22 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { defineConfig, devices } from '@playwright/test';
 
-const agentPort = process.env.ZEROPOINT_WEBUI_TEST_PORT || '2370';
-const xdsPort = process.env.ZEROPOINT_TEST_XDS_PORT || '18002';
+function configuredPort(name: string): string {
+    if (process.env[name]) return process.env[name]!;
+    const envPath = path.resolve(__dirname, '../.devcontainer/ports.env');
+    const values = Object.fromEntries(
+        readFileSync(envPath, 'utf8')
+            .split('\n')
+            .filter(Boolean)
+            .map(line => line.split('=', 2)),
+    );
+    if (!values[name]) throw new Error(`${name} is missing from ${envPath}`);
+    return values[name];
+}
+
+const agentPort = configuredPort('ZEROPOINT_WEBUI_TEST_PORT');
+const xdsPort = configuredPort('ZEROPOINT_TEST_XDS_PORT');
 const baseURL = `http://127.0.0.1:${agentPort}`;
 
 /**
@@ -41,7 +56,7 @@ export default defineConfig({
         // starts serving — tests assume settings/ and modules/ exist.
         // xDS server runs in every mode; no force flag needed. Mock
         // mode just means SystemEnvoy.resolve doesn't touch docker.
-        command: `bash -c "set -e; cd .. && rm -rf /tmp/zp-pw && mkdir -p /tmp/zp-pw && export ZEROPOINT_ROOT_PATH=/tmp/zp-pw ZEROPOINT_MODE=mock ZEROPOINT_AGENT_PORT=${agentPort} ZEROPOINT_XDS_PORT=${xdsPort} ZEROPOINT_AGENT_LOCAL=1; zeropoint-agent node ensure namespace settings -c name=settings --perms rw* >/dev/null; zeropoint-agent node ensure namespace modules -c name=modules --perms rw* >/dev/null; zeropoint-agent node ensure namespace system -c name=system --perms rw- >/dev/null; zeropoint-agent node ensure docker system/docker -p system --perms r-- >/dev/null; zeropoint-agent node ensure docker_network system/zeropoint_network -p system -p system/docker -c name=zeropoint-network -c driver=bridge --perms r-- >/dev/null; zeropoint-agent node ensure envoy system/envoy -p system -p system/docker -p system/zeropoint_network -c xds_port=${xdsPort} -c http_port=80 -c https_port=443 --perms r-- >/dev/null; unset ZEROPOINT_AGENT_LOCAL; zeropoint-agent serve --port ${agentPort}"`,
+        command: `bash -c "set -e; cd .. && rm -rf /tmp/zp-pw && mkdir -p /tmp/zp-pw && export ZEROPOINT_ROOT_PATH=/tmp/zp-pw ZEROPOINT_MODE=mock ZEROPOINT_AGENT_PORT=${agentPort} ZEROPOINT_XDS_PORT=${xdsPort} ZEROPOINT_AGENT_LOCAL=1; zeropoint-agent node ensure namespace settings -c name=settings -c 'description=Global configuration and detected system values.' --perms rw* >/dev/null; zeropoint-agent node ensure namespace modules -c name=modules -c 'description=Installed application modules.' --perms rw* >/dev/null; zeropoint-agent node ensure namespace system -c name=system -c 'description=Agent-managed system services and infrastructure.' --perms rw- >/dev/null; zeropoint-agent node ensure docker system/docker -p system --perms r-- >/dev/null; zeropoint-agent node ensure docker_network system/zeropoint_network -p system -p system/docker -c name=zeropoint-network -c driver=bridge --perms r-- >/dev/null; zeropoint-agent node ensure envoy system/envoy -p system -p system/docker -p system/zeropoint_network -c xds_port=${xdsPort} -c http_port=80 -c https_port=443 --perms r-- >/dev/null; unset ZEROPOINT_AGENT_LOCAL; zeropoint-agent serve --port ${agentPort}"`,
         url: `${baseURL}/api/health`,
         timeout: 30_000,
         reuseExistingServer: !process.env.CI,

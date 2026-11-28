@@ -258,12 +258,11 @@ export function NodeDetail({
     return (
         <div class="detail">
             <div class="detail-header">
-                <div class={`status-dot ${node.status}`} style="width: 14px; height: 14px;" />
                 <div class="detail-name">{leaf}</div>
             </div>
             <div class="detail-type">
                 {parentPath && <span style="opacity: 0.6;">{parentPath} · </span>}
-                {node.type} · {node.status.replace('_', ' ')}
+                {node.type}
             </div>
 
             {node.error && (

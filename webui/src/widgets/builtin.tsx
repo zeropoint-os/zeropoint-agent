@@ -12,12 +12,14 @@ import { registerWidget } from './registry';
 import type { WidgetProps } from './registry';
 import { FieldList, rowsFromObject, rowsFromList } from '../PropertyInspector';
 
+const EMPTY_VALUE = '<none>';
+
 // ---- primitives ----------------------------------------------------------
 
 function StringWidget({ value, readOnly, onChange }: WidgetProps) {
     if (readOnly) {
         if (value === null || value === undefined || value === '')
-            return <span class="widget-empty">—</span>;
+            return <span class="widget-empty">{EMPTY_VALUE}</span>;
         return <span>{String(value)}</span>;
     }
     return (
@@ -33,7 +35,7 @@ function StringWidget({ value, readOnly, onChange }: WidgetProps) {
 function NumberWidget({ value, readOnly, onChange }: WidgetProps) {
     if (readOnly) {
         if (value === null || value === undefined || value === '')
-            return <span class="widget-empty">—</span>;
+            return <span class="widget-empty">{EMPTY_VALUE}</span>;
         return <span>{Number(value)}</span>;
     }
     return (
@@ -52,7 +54,7 @@ function NumberWidget({ value, readOnly, onChange }: WidgetProps) {
 function BoolWidget({ value, readOnly, onChange }: WidgetProps) {
     if (readOnly) {
         if (value === null || value === undefined)
-            return <span class="widget-empty">—</span>;
+            return <span class="widget-empty">{EMPTY_VALUE}</span>;
         return <span>{value ? 'true' : 'false'}</span>;
     }
     return (
@@ -81,7 +83,7 @@ function ObjectWidget({ value, readOnly, onChange }: WidgetProps) {
     const [open, setOpen] = useState(!readOnly);
     if (readOnly) {
         if (value === null || value === undefined)
-            return <span class="widget-empty">—</span>;
+            return <span class="widget-empty">{EMPTY_VALUE}</span>;
         if (typeof value !== 'object')
             return <StringWidget value={value} readOnly />;
 
@@ -90,7 +92,7 @@ function ObjectWidget({ value, readOnly, onChange }: WidgetProps) {
             ? (value as any[])
             : Object.entries(value as Record<string, any>);
         const count = entries.length;
-        if (count === 0) return <span class="widget-empty">—</span>;
+        if (count === 0) return <span class="widget-empty">{EMPTY_VALUE}</span>;
 
         const summary = isArr
             ? `[${count} item${count === 1 ? '' : 's'}]`
@@ -194,7 +196,7 @@ function PermsWidget({ value, readOnly, onChange }: WidgetProps) {
 
 /** PathWidget — namespace-derived; always read-only. */
 function PathWidget({ value }: WidgetProps) {
-    if (!value) return <span class="widget-empty">—</span>;
+    if (!value) return <span class="widget-empty">{EMPTY_VALUE}</span>;
     return <span class="widget-path">{String(value)}</span>;
 }
 

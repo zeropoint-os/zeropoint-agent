@@ -18,7 +18,13 @@ import { test, expect, type APIRequestContext } from '@playwright/test';
 
 async function seedNamespace(api: APIRequestContext, id: string) {
     const r = await api.post('/api/graph/nodes', {
-        data: { id, type: 'namespace', config: { name: id }, parents: [], perms: 'rw*' },
+        data: {
+            id,
+            type: 'namespace',
+            config: { name: id, description: `Test namespace for ${id}.` },
+            parents: [],
+            perms: 'rw*',
+        },
     });
     if (!r.ok() && r.status() !== 409) {
         throw new Error(`seedNamespace ${id} failed: ${r.status()} ${await r.text()}`);

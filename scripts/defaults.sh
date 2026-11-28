@@ -35,19 +35,27 @@ mkdir -p "$ZP_MODULE_STORAGE"
 echo "seeding default DAG (arch=$ARCH gpu=${GPU:-<none>}) ..."
 
 zeropoint-agent node ensure namespace settings \
-    -c name=settings --perms rw*
+    -c name=settings \
+    -c 'description=Global configuration and detected system values.' \
+    --perms rw*
 
 zeropoint-agent node ensure namespace modules \
-    -c name=modules  --perms rw*
+    -c name=modules \
+    -c 'description=Installed application modules.' \
+    --perms rw*
 
 # System namespace — agent-managed plumbing (envoy, future health
 # nodes, etc). Writable so the bootstrap can place children, but
 # the children are r-- so users can't tamper with them.
 zeropoint-agent node ensure namespace system \
-    -c name=system --perms rw-
+    -c name=system \
+    -c 'description=Agent-managed system services and infrastructure.' \
+    --perms rw-
 
 zeropoint-agent node ensure namespace hardware \
-    -c name=hardware --perms rwd
+    -c name=hardware \
+    -c 'description=Detected hardware and storage devices.' \
+    --perms rwd
 
 zeropoint-agent node ensure disks hardware/disks \
     -p hardware \

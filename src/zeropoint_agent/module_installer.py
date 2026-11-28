@@ -397,8 +397,15 @@ def add_module(
             f"parent namespace {parent_namespace!r} not found in graph")
 
     namespace_id = f"{parent_namespace}/{module_id}"
-    dag.add(namespace_id, Namespace(name=module_id),
-            parents=[parent_namespace], perms="rwd")
+    dag.add(
+        namespace_id,
+        Namespace(
+            name=module_id,
+            description=f"Resources and configuration for the {module_id} module.",
+        ),
+        parents=[parent_namespace],
+        perms="rwd",
+    )
 
     global_by_name: Dict[str, str] = {}
     for nid, entry in dag.nodes.items():

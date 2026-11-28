@@ -183,9 +183,33 @@ def create_app() -> FastAPI:
         if os.environ.get("ZEROPOINT_SEED_ROOTS") == "1":
             with graph_transaction(app.state.dag):
                 root_specs = (
-                    ("settings", Namespace(name="settings"), [], "rw*"),
-                    ("modules", Namespace(name="modules"), [], "rw*"),
-                    ("system", Namespace(name="system"), [], "rw-"),
+                    (
+                        "settings",
+                        Namespace(
+                            name="settings",
+                            description="Global configuration and detected system values.",
+                        ),
+                        [],
+                        "rw*",
+                    ),
+                    (
+                        "modules",
+                        Namespace(
+                            name="modules",
+                            description="Installed application modules.",
+                        ),
+                        [],
+                        "rw*",
+                    ),
+                    (
+                        "system",
+                        Namespace(
+                            name="system",
+                            description="Agent-managed system services and infrastructure.",
+                        ),
+                        [],
+                        "rw-",
+                    ),
                     (
                         "system/reboot",
                         Reboot(),
@@ -224,7 +248,15 @@ def create_app() -> FastAPI:
                         ],
                         "r--",
                     ),
-                    ("hardware", Namespace(name="hardware"), [], "rwd"),
+                    (
+                        "hardware",
+                        Namespace(
+                            name="hardware",
+                            description="Detected hardware and storage devices.",
+                        ),
+                        [],
+                        "rwd",
+                    ),
                     (
                         "hardware/disks",
                         Disks(),

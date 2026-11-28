@@ -9,8 +9,9 @@ interface TileProps {
     parentPath?: string;
 }
 
-function tileValue(node: DagNode): string {
+function tileValue(node: DagNode, title: string): string {
     const c = node.config || {};
+    if (c.description) return String(c.description);
     if (c.stable_id) return truncate(c.stable_id, 22);
     if (c.mountpoint) return c.mountpoint;
     if (c.path) return c.path;
@@ -18,7 +19,7 @@ function tileValue(node: DagNode): string {
     if (c.driver) return `${c.driver} ${c.version || ''}`;
     if (c.module_id) return c.module_id;
     if (c.filesystem) return c.filesystem;
-    if (c.name) return `${c.name}`;
+    if (c.name && String(c.name) !== title) return String(c.name);
     if (c.port) return `:${c.port}`;
     if (c.number) return `partition ${c.number}`;
     return '';
@@ -36,23 +37,19 @@ function displayName(id: string, parentPath?: string): string {
 }
 
 export function Tile({ node, onClick, childCount, parentPath }: TileProps) {
+    const title = displayName(node.id, parentPath);
+    const value = tileValue(node, title);
+    const childSummary = childCount !== undefined && childCount > 0
+        ? `${childCount} ${childCount === 1 ? 'child' : 'children'}`
+        : '';
+    const summary = [value, childSummary].filter(Boolean).join(' · ');
+
     return (
         <div class="tile" onClick={onClick}>
-            <div>
-                <div class="tile-header">
-                    <div class={`status-dot ${node.status}`} />
-                    <div class="tile-name">{displayName(node.id, parentPath)}</div>
-                </div>
-                <div class="tile-value">
-                    {tileValue(node)}
-                    {childCount !== undefined && childCount > 0 && (
-                        <span> · {childCount} {childCount === 1 ? 'child' : 'children'}</span>
-                    )}
-                </div>
+            <div class="tile-header">
+                <div class="tile-name">{title}</div>
             </div>
-            <div class="tile-status">
-                {node.status.replace('_', ' ')}
-            </div>
+            {summary && <div class="tile-value">{summary}</div>}
         </div>
     );
 }
