@@ -126,10 +126,10 @@ class ServerSQLiteTests(unittest.TestCase):
                     })
                     self.assertEqual(system.status_code, 200, system.text)
                     response = client.post(
-                        "/api/runs/reboot",
+                        "/api/graph/reboot",
                         json={"mode": "mock"},
                     )
-                    self.assertEqual(response.status_code, 202, response.text)
+                    self.assertEqual(response.status_code, 200, response.text)
                     body = response.json()
                     self.assertEqual(body["status"], "succeeded")
                     self.assertTrue(body["needs_reboot"])
@@ -190,7 +190,7 @@ class ServerSQLiteTests(unittest.TestCase):
                         "resolve": True,
                     })
                     self.assertEqual(response.status_code, 200, response.text)
-                    run_id = response.json()["run_id"]
+                    operation_id = response.json()["operation_id"]
                     self.assertIn(
                         response.json()["status"],
                         {"running", "waiting", "succeeded"},
@@ -198,7 +198,7 @@ class ServerSQLiteTests(unittest.TestCase):
 
                     deadline = time.monotonic() + 3
                     while time.monotonic() < deadline:
-                        run = client.get(f"/api/runs/{run_id}").json()
+                        run = client.get(f"/api/graph/operations/{operation_id}").json()
                         if run["status"] in {
                             "succeeded",
                             "failed",
@@ -209,7 +209,7 @@ class ServerSQLiteTests(unittest.TestCase):
                         time.sleep(0.02)
                     else:
                         self.fail({
-                            "run": client.get(f"/api/runs/{run_id}").json(),
+                            "run": client.get(f"/api/graph/operations/{operation_id}").json(),
                             "jobs": client.get("/api/jobs").json(),
                             "promises": client.get("/api/promises").json(),
                         })
@@ -339,7 +339,7 @@ class ServerSQLiteTests(unittest.TestCase):
                     self.assertEqual(added.status_code, 200, added.text)
                     started = client.post("/api/graph/resolve", json={})
                     self.assertEqual(started.status_code, 200, started.text)
-                    run_id = started.json()["run_id"]
+                    operation_id = started.json()["operation_id"]
                     self.assertEqual(started.json()["mode"], "live")
                     self.assertFalse(started.json()["needs_reboot"])
                     self.assertEqual(
@@ -352,7 +352,7 @@ class ServerSQLiteTests(unittest.TestCase):
                     )
                     deadline = time.monotonic() + 3
                     while time.monotonic() < deadline:
-                        run = client.get(f"/api/runs/{run_id}").json()
+                        run = client.get(f"/api/graph/operations/{operation_id}").json()
                         if run["status"] == "succeeded":
                             break
                         time.sleep(0.02)
@@ -415,12 +415,12 @@ class ServerSQLiteTests(unittest.TestCase):
                     self.assertEqual(variable.status_code, 200, variable.text)
 
                     resolved = client.post(
-                        "/api/runs/resolve", json={"mode": "mock"}
+                        "/api/graph/resolve", json={"mode": "mock"}
                     )
-                    self.assertEqual(resolved.status_code, 202, resolved.text)
-                    run_id = resolved.json()["run_id"]
+                    self.assertEqual(resolved.status_code, 200, resolved.text)
+                    operation_id = resolved.json()["operation_id"]
                     self.assertEqual(resolved.json()["status"], "succeeded")
-                    run = client.get(f"/api/runs/{run_id}")
+                    run = client.get(f"/api/graph/operations/{operation_id}")
                     self.assertEqual(run.status_code, 200, run.text)
                     self.assertEqual(run.json()["summary"]["success"], 2)
 
@@ -430,7 +430,7 @@ class ServerSQLiteTests(unittest.TestCase):
                     )
                     self.assertEqual(updated.status_code, 200, updated.text)
                     client.post("/api/graph/resolve", json={"mode": "mock"})
-                    historical = client.get(f"/api/runs/{run_id}").json()
+                    historical = client.get(f"/api/graph/operations/{operation_id}").json()
                     old_value = next(
                         node["output"]["value"]
                         for node in historical["nodes"]

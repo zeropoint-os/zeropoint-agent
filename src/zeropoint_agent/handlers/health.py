@@ -4,10 +4,12 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Request
 
+from zeropoint_agent.handlers.api_models import AgentHealthResponse
+
 router = APIRouter(prefix="/api", tags=["health"])
 
 
-@router.get("/health")
+@router.get("/health", response_model=AgentHealthResponse)
 async def health(request: Request):
     dag = request.app.state.dag
     node_count = len(dag.nodes)

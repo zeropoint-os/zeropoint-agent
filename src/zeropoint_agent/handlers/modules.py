@@ -26,7 +26,7 @@ class ModuleAddRequest(BaseModel):
 
 @router.post("")
 async def add_module_endpoint(req: ModuleAddRequest, request: Request):
-    """Create a Module producer and optionally start its durable GraphRun."""
+    """Create a Module producer and optionally start a resolve operation."""
     dag = request.app.state.dag
 
     # Permission check on the parent namespace.
@@ -91,7 +91,7 @@ async def add_module_endpoint(req: ModuleAddRequest, request: Request):
         )
         run_id = run_promise.id
         run = request.app.state.graph_runner.describe(run_id)
-        response["run_id"] = run_id
+        response["operation_id"] = run_id
         response["status"] = run["status"]
 
     return response

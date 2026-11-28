@@ -74,7 +74,7 @@ from zeropoint_agent.promise_controls import (
 from zeropoint_agent.sqlite_store import SQLiteGraphStore
 from zeropoint_agent.identity import load_or_create_identity
 from zeropoint_agent.inode import ResolveMode
-from zeropoint_agent.handlers import health, dag, query, resolve, mutations, hw, modules, detect, node_types, links, expose, tailscale, jobs, runs, meta, events
+from zeropoint_agent.handlers import health, dag, query, resolve, mutations, hw, modules, detect, node_types, links, expose, tailscale, jobs, meta, events
 from zeropoint_agent.xds.runner import XdsRunner
 
 
@@ -157,7 +157,6 @@ def create_app() -> FastAPI:
     app.include_router(expose.router)
     app.include_router(tailscale.router)
     app.include_router(jobs.router)
-    app.include_router(runs.router)
     app.include_router(meta.router)
     app.include_router(events.router)
 

@@ -7,7 +7,12 @@ from urllib.parse import unquote
 
 from fastapi import APIRouter, Request, HTTPException
 
+from zeropoint_agent.handlers.graph_models import (
+    UpdateNodeRequest,
+    UpdateNodeResponse,
+)
 from zeropoint_agent.inode import NodeStatus, ResolveMode
+from zeropoint_agent.interaction import RemoveNodesResponse
 from zeropoint_agent.graph_transaction import graph_transaction
 from zeropoint_agent.query import query_dag, _get_all_descendants, delete_closure
 
@@ -59,8 +64,12 @@ def _resolve_mode(request: Request) -> ResolveMode:
     }.get(state.default_mode, ResolveMode.LIVE)
 
 
-@router.put("/{node_id:path}")
-async def update_node(node_id: str, body: Dict[str, Any], request: Request):
+@router.put("/{node_id:path}", response_model=UpdateNodeResponse)
+async def update_node(
+    node_id: str,
+    body: UpdateNodeRequest,
+    request: Request,
+):
     """Update a node's desired state and/or permissions.
 
     Body shape: `{config?: {...}, perms?: "rwd"}` — both optional but
@@ -94,8 +103,8 @@ async def update_node(node_id: str, body: Dict[str, Any], request: Request):
             detail=f"node {node_id!r} is pending removal",
         )
 
-    config = body.get("config")
-    perms = body.get("perms")
+    config = body.config
+    perms = body.perms
     if config is None and perms is None:
         raise HTTPException(
             status_code=400,
@@ -179,7 +188,11 @@ async def update_node(node_id: str, body: Dict[str, Any], request: Request):
     }
 
 
-@router.delete("/{pattern:path}")
+@router.delete(
+    "/{pattern:path}",
+    response_model=RemoveNodesResponse,
+    response_model_exclude_none=True,
+)
 async def delete_nodes(pattern: str, request: Request):
     """Remove nodes matching the glob pattern, plus what they contain.
 

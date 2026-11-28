@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Any, Literal, Optional, TypedDict, Union
+from datetime import datetime
+from enum import Enum
+from typing import Annotated, Any, Dict, List, Literal, Optional, TypedDict, Union
 
 from pydantic import BaseModel, ConfigDict, Field
+
+from zeropoint_agent.inode import ResolveMode
+from zeropoint_agent.json_types import JsonValue
+from zeropoint_agent.promise import PromiseStatus
 
 
 class UrlQrInteraction(TypedDict):
@@ -80,26 +86,109 @@ InteractionModel = Annotated[
 ]
 
 
-class PromiseRestResource(BaseModel):
-    model_config = ConfigDict(extra="allow")
-    status: str
-    interaction: Optional[InteractionModel] = None
+class OperationInternalStatus(str, Enum):
+    RUNNING = "running"
+    WAITING = "waiting"
+    PAUSE_REQUESTED = "pause_requested"
+    PAUSED = "paused"
+    CANCEL_REQUESTED = "cancel_requested"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+    SUPERSEDED = "superseded"
 
 
-class GraphRunNodeRestResource(BaseModel):
+OperationStatus = Union[
+    OperationInternalStatus,
+    Literal["requires_interaction"],
+]
+NodeOperationStatus = Literal[
+    "pending",
+    "ready",
+    "waiting",
+    "running",
+    "success",
+    "success_skip",
+    "error",
+    "blocked",
+    "skipped",
+    "pending_reboot",
+    "cancelled",
+    "superseded",
+    "requires_interaction",
+]
+NodeOperationPhase = Literal["verify", "resolve", "remove"]
+PromiseResponseStatus = Union[PromiseStatus, Literal["requires_interaction"]]
+
+
+class PromiseResponse(BaseModel):
     model_config = ConfigDict(extra="allow")
+
     id: str
-    status: str
+    status: PromiseResponseStatus
+    internal_status: Optional[PromiseStatus] = None
+    producer: Optional[str] = None
+    phase: Optional[str] = None
+    progress: float
+    controls: Dict[str, Optional[str]]
+    checkpoint: Optional[JsonValue] = None
     interaction: Optional[InteractionModel] = None
-    promise: Optional[PromiseRestResource] = None
 
 
-class GraphRunRestResource(BaseModel):
-    model_config = ConfigDict(extra="allow")
-    run_id: str
-    status: str
+class NodeOperationResponse(BaseModel):
+    id: str
+    type: Optional[str] = None
+    phase: Optional[NodeOperationPhase] = None
+    status: NodeOperationStatus
+    internal_status: Optional[NodeOperationStatus] = None
+    promise_id: Optional[str] = None
+    promise: Optional[PromiseResponse] = None
+    interaction: Optional[InteractionModel] = None
+    verification: Optional[JsonValue] = None
+    output: Optional[JsonValue] = None
+    error: Optional[str] = None
+
+
+class OperationControls(BaseModel):
+    cancellation: Literal["operation"]
+    pause: Literal["scheduler-boundary"]
+    progress: Literal["node-counts"]
+    checkpoint: Literal["operation-ledger"]
+
+
+class OperationResponse(BaseModel):
+    ok: bool
+    accepted: bool
+    operation_id: str
+    status: OperationStatus
+    internal_status: OperationInternalStatus
     interaction_required: bool = False
-    nodes: list[GraphRunNodeRestResource]
+    mode: ResolveMode
+    pattern: Optional[str] = None
+    created_at: datetime
+    updated_at: datetime
+    completed_at: Optional[datetime] = None
+    controls: OperationControls
+    summary: Dict[NodeOperationStatus, int]
+    needs_reboot: bool
+    reboot_nodes: List[str]
+    nodes: List[NodeOperationResponse]
+
+
+class ResolveResponse(OperationResponse):
+    operation: Literal["resolve"]
+
+
+class RemoveNodesResponse(OperationResponse):
+    operation: Literal["remove"]
+    targets: List[str]
+    cascaded: List[str]
+
+
+OperationResponseUnion = Annotated[
+    Union[ResolveResponse, RemoveNodesResponse],
+    Field(discriminator="operation"),
+]
 
 
 _ALLOWED_FIELDS = {

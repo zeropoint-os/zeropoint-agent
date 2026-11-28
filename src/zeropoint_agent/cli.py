@@ -52,24 +52,30 @@ def _emit(resp: requests.Response) -> None:
     sys.exit(code)
 
 
-_ACTIVE_RUN_STATUSES = {
+_ACTIVE_OPERATION_STATUSES = {
     "running", "waiting", "pause_requested", "paused", "cancel_requested"
 }
 
 
-def _should_wait_for_run(method: str, path: str, body: Any) -> bool:
-    submits_run = (
+def _operation_id(body: Any) -> Optional[str]:
+    if not isinstance(body, dict):
+        return None
+    value = body.get("operation_id")
+    return str(value) if value else None
+
+
+def _should_wait_for_operation(method: str, path: str, body: Any) -> bool:
+    submits_operation = (
         method.upper() == "POST"
         and (
             path.startswith("/api/graph/resolve")
-            or path in {"/api/modules", "/api/runs/resolve", "/api/runs/remove"}
+            or path in {"/api/graph/reboot", "/api/modules"}
         )
     ) or (method.upper() == "DELETE" and path.startswith("/api/graph/"))
     return bool(
-        submits_run
-        and isinstance(body, dict)
-        and body.get("run_id")
-        and body.get("status") in _ACTIVE_RUN_STATUSES
+        submits_operation
+        and _operation_id(body)
+        and body.get("status") in _ACTIVE_OPERATION_STATUSES
     )
 
 
@@ -102,20 +108,20 @@ def _request_in_process(method: str, path: str,
             body = resp.json()
         except ValueError:
             body = None
-        should_wait = _should_wait_for_run(method, path, body)
+        should_wait = _should_wait_for_operation(method, path, body)
         if should_wait:
-            run_id = body["run_id"]
+            operation_id = _operation_id(body)
+            assert operation_id is not None
             while True:
-                current = client.get(f"/api/runs/{run_id}")
+                current = client.get(
+                    f"/api/graph/operations/{operation_id}"
+                )
                 current_body = current.json()
-                if current_body.get("status") not in _ACTIVE_RUN_STATUSES:
-                    if (
-                        path.startswith("/api/graph/resolve")
-                        or path == "/api/runs/resolve"
-                    ):
+                if current_body.get("status") not in _ACTIVE_OPERATION_STATUSES:
+                    if path.startswith("/api/graph/resolve"):
                         resp = current
                     else:
-                        body["run"] = current_body
+                        body["operation"] = current_body
                         body["status"] = current_body.get("status")
                         resp = _InProcessResponse(
                             resp.status_code,
@@ -128,28 +134,26 @@ def _request_in_process(method: str, path: str,
         return _InProcessResponse(resp.status_code, resp.text)
 
 
-def _wait_remote_run(method: str, path: str, response):
+def _wait_remote_operation(method: str, path: str, response):
     try:
         body = response.json()
     except ValueError:
         return response
-    if not _should_wait_for_run(method, path, body):
+    if not _should_wait_for_operation(method, path, body):
         return response
-    run_id = body["run_id"]
+    operation_id = _operation_id(body)
+    assert operation_id is not None
     while True:
         current = requests.get(
-            f"{_base_url()}/api/runs/{run_id}",
+            f"{_base_url()}/api/graph/operations/{operation_id}",
             timeout=10,
         )
         current.raise_for_status()
         current_body = current.json()
-        if current_body.get("status") not in _ACTIVE_RUN_STATUSES:
-            if (
-                path.startswith("/api/graph/resolve")
-                or path == "/api/runs/resolve"
-            ):
+        if current_body.get("status") not in _ACTIVE_OPERATION_STATUSES:
+            if path.startswith("/api/graph/resolve"):
                 return current
-            body["run"] = current_body
+            body["operation"] = current_body
             body["status"] = current_body.get("status")
             return _InProcessResponse(response.status_code, json.dumps(body))
         time.sleep(0.1)
@@ -175,7 +179,7 @@ def _request(method: str, path: str, **kwargs):
 
     try:
         response = requests.request(method, url, **kwargs)
-        return _wait_remote_run(method, path, response)
+        return _wait_remote_operation(method, path, response)
     except requests.ConnectionError as e:
         if force_remote:
             click.echo(json.dumps({
@@ -457,44 +461,44 @@ def module_remove(module_id: str, parent_namespace: str):
 @click.option("--mode", default=None,
               type=click.Choice(["live", "dry_run", "mock"]))
 def reboot_agent(mode: Optional[str]):
-    """Schedule an agent-managed reboot GraphRun."""
+    """Schedule an agent-managed reboot operation."""
     body = {"mode": mode} if mode else {}
-    _emit(_request("POST", "/api/runs/reboot", json=body))
+    _emit(_request("POST", "/api/graph/reboot", json=body))
 
 
-# --- runs / jobs ---------------------------------------------------------
+# --- operations / jobs --------------------------------------------------
 
-@cli.group("run")
-def run_group():
-    """Inspect or cancel persistent graph runs."""
-
-
-@run_group.command("status")
-@click.argument("run_id")
-def run_status(run_id: str):
-    """Show a graph run and its node-level progress."""
-    _emit(_request("GET", f"/api/runs/{run_id}"))
+@cli.group("operation")
+def operation_group():
+    """Inspect or control persistent graph operations."""
 
 
-@run_group.command("cancel")
-@click.argument("run_id")
-def run_cancel(run_id: str):
-    """Request cancellation of a graph run."""
-    _emit(_request("POST", f"/api/runs/{run_id}/cancel"))
+@operation_group.command("status")
+@click.argument("operation_id")
+def operation_status(operation_id: str):
+    """Show an operation and its node-level progress."""
+    _emit(_request("GET", f"/api/graph/operations/{operation_id}"))
 
 
-@run_group.command("pause")
-@click.argument("run_id")
-def run_pause(run_id: str):
+@operation_group.command("cancel")
+@click.argument("operation_id")
+def operation_cancel(operation_id: str):
+    """Request cancellation of a graph operation."""
+    _emit(_request("POST", f"/api/graph/operations/{operation_id}/cancel"))
+
+
+@operation_group.command("pause")
+@click.argument("operation_id")
+def operation_pause(operation_id: str):
     """Pause scheduling after active non-pausable Jobs settle."""
-    _emit(_request("POST", f"/api/runs/{run_id}/pause"))
+    _emit(_request("POST", f"/api/graph/operations/{operation_id}/pause"))
 
 
-@run_group.command("resume")
-@click.argument("run_id")
-def run_resume(run_id: str):
-    """Resume a paused graph run."""
-    _emit(_request("POST", f"/api/runs/{run_id}/resume"))
+@operation_group.command("resume")
+@click.argument("operation_id")
+def operation_resume(operation_id: str):
+    """Resume a paused graph operation."""
+    _emit(_request("POST", f"/api/graph/operations/{operation_id}/resume"))
 
 
 @cli.group("job")

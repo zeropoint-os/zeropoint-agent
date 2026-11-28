@@ -6,7 +6,14 @@ from dataclasses import asdict
 
 from fastapi import APIRouter, Request, HTTPException
 
-from zeropoint_agent.handlers import NodeSpec, NODE_REGISTRY, node_to_dict
+from zeropoint_agent.handlers import NODE_REGISTRY, node_to_dict
+from zeropoint_agent.handlers.graph_models import (
+    CreateNodeResponse,
+    GraphNodeResource,
+    GraphResponse,
+    NodeCreateBase,
+    NodeCreateRequest,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -32,8 +39,8 @@ def _validate_node_id(node_id: str) -> None:
             )
 
 
-def _create_node(spec: NodeSpec):
-    """Instantiate an INode from a NodeSpec."""
+def _create_node(spec: NodeCreateBase):
+    """Instantiate an INode from a typed node-creation request."""
     if spec.type not in NODE_REGISTRY:
         raise HTTPException(
             status_code=400,
@@ -41,8 +48,13 @@ def _create_node(spec: NodeSpec):
                    f"Available: {list(NODE_REGISTRY.keys())}"
         )
     cls = NODE_REGISTRY[spec.type]
+    config = (
+        spec.config.model_dump()
+        if hasattr(spec.config, "model_dump")
+        else spec.config
+    )
     try:
-        return cls(**spec.config)
+        return cls(**config)
     except TypeError as e:
         raise HTTPException(
             status_code=400,
@@ -50,8 +62,8 @@ def _create_node(spec: NodeSpec):
         )
 
 
-@router.post("/nodes")
-async def add_node(spec: NodeSpec, request: Request):
+@router.post("/nodes", response_model=CreateNodeResponse)
+async def add_node(spec: NodeCreateRequest, request: Request):
     """Add a single node to the existing graph.
 
     Returns 409 if a node with the given id already exists.
@@ -100,7 +112,7 @@ async def add_node(spec: NodeSpec, request: Request):
         raise HTTPException(status_code=400, detail=str(e))
 
 
-@router.get("/nodes/{node_id:path}")
+@router.get("/nodes/{node_id:path}", response_model=GraphNodeResource)
 async def get_node(node_id: str, request: Request):
     """Return a single node by id."""
     from urllib.parse import unquote
@@ -113,7 +125,7 @@ async def get_node(node_id: str, request: Request):
     return node_to_dict(node_id, entry, dag)
 
 
-@router.get("")
+@router.get("", response_model=GraphResponse)
 async def get_dag(request: Request):
     """Get the current graph structure with all nodes and edges."""
     dag = request.app.state.dag

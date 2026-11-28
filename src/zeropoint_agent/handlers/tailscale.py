@@ -183,7 +183,7 @@ async def expose_tailnet(body: PublishRequest, request: Request) -> Dict[str, An
         "https_port": https_port,
         "allowed_users": allowed_users,
         "denied_users": denied_users,
-        "run_id": run_id,
+        "operation_id": run_id,
     }
 
 
@@ -221,7 +221,7 @@ async def update_global_policy(
         "node_id": SYSTEM_TAILSCALE_NODE_ID,
         "allowed_users": allowed_users,
         "invalidated": tailnet_nodes,
-        "run_id": run_id,
+        "operation_id": run_id,
     }
 
 
@@ -252,7 +252,7 @@ async def update_exposure_policy(
         "node_id": node_id,
         "allowed_users": allowed_users,
         "denied_users": denied_users,
-        "run_id": run_id,
+        "operation_id": run_id,
     }
 
 

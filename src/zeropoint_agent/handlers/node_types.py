@@ -28,6 +28,10 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, HTTPException
 
 from zeropoint_agent.handlers import NODE_REGISTRY
+from zeropoint_agent.handlers.api_models import (
+    NodeTypeSchema,
+    NodeTypesResponse,
+)
 
 router = APIRouter(prefix="/api/node-types", tags=["node-types"])
 
@@ -216,7 +220,11 @@ def _all_schemas(include_hidden: bool = True) -> Dict[str, Dict[str, Any]]:
     return out
 
 
-@router.get("")
+@router.get(
+    "",
+    response_model=NodeTypesResponse,
+    response_model_exclude_none=True,
+)
 async def list_node_types():
     """Schemas for every registered type the picker should offer.
 
@@ -226,7 +234,11 @@ async def list_node_types():
     return {"ok": True, "types": _all_schemas(include_hidden=False)}
 
 
-@router.get("/{type_name}")
+@router.get(
+    "/{type_name}",
+    response_model=NodeTypeSchema,
+    response_model_exclude_none=True,
+)
 async def get_node_type(type_name: str):
     """Schema for a single type (by short name)."""
     schemas = _all_schemas(include_hidden=True)

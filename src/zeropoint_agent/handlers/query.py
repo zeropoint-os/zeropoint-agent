@@ -7,13 +7,17 @@ from fastapi import APIRouter, Request
 
 from zeropoint_agent.query import query_dag, _get_all_descendants
 from zeropoint_agent.handlers import node_to_dict
+from zeropoint_agent.handlers.graph_models import (
+    GraphHealthResponse,
+    GraphQueryResponse,
+)
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["graph"])
 
 
-@router.get("/query/{pattern:path}")
+@router.get("/query/{pattern:path}", response_model=GraphQueryResponse)
 async def query_graph(pattern: str, request: Request,
                       status: str = None, type: str = None):
     """Query the graph with a glob-style path pattern.
@@ -42,7 +46,7 @@ async def query_graph(pattern: str, request: Request,
             "summary": summary, "nodes": nodes}
 
 
-@router.get("/health/{pattern:path}")
+@router.get("/health/{pattern:path}", response_model=GraphHealthResponse)
 async def graph_health(pattern: str, request: Request):
     """Health check via glob pattern.
 
@@ -83,7 +87,7 @@ async def graph_health(pattern: str, request: Request):
     }
 
 
-@router.get("/health")
+@router.get("/health", response_model=GraphHealthResponse)
 async def graph_health_all(request: Request):
     """Health of the entire graph."""
     return await graph_health("**", request)

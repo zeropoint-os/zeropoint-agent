@@ -176,7 +176,7 @@ device state directory for a later re-enable.
 Canonical resources include:
 
 - `/api/graph`
-- `/api/runs`
+- `/api/graph/operations/{operation_id}`
 - `/api/jobs`
 - `/api/promises`
 - `/api/events`

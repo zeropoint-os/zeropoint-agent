@@ -49,7 +49,7 @@ async function deleteIfPresent(api: APIRequestContext, id: string) {
     const terminal = new Set(['succeeded', 'failed', 'cancelled', 'superseded']);
     while (!terminal.has(run.status)) {
         await new Promise(resolve => setTimeout(resolve, 100));
-        const poll = await api.get(`/api/graph/runs/${run.run_id}`);
+        const poll = await api.get(`/api/graph/operations/${run.operation_id}`);
         if (!poll.ok()) {
             throw new Error(`delete poll failed: ${poll.status()}`);
         }

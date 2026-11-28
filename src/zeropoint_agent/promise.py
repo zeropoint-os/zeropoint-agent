@@ -66,6 +66,8 @@ class JobStatus(str, Enum):
 class GraphRunStatus(str, Enum):
     RUNNING = "running"
     WAITING = "waiting"
+    PAUSE_REQUESTED = "pause_requested"
+    PAUSED = "paused"
     CANCEL_REQUESTED = "cancel_requested"
     SUCCEEDED = "succeeded"
     FAILED = "failed"

@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any, ClassVar, Dict, Optional
 
 from zeropoint_agent.inode import INode, NodeResult, ResolveMode, readonly
+from zeropoint_agent.json_types import JsonValue
 from zeropoint_agent.jobs import JobCancelled, JobContext, JobSpec
 from zeropoint_agent.promise import Promise
 from zeropoint_agent.promise_controls import (
@@ -51,8 +52,8 @@ _TERRAFORM_RUNTIME_ENTRIES = {".terraform", ".terraform.lock.hcl"}
 class ContainerInfo:
     """A container produced by the module's terraform."""
     name: str
-    ports: Dict[str, Any] = field(default_factory=dict)
-    mounts: Dict[str, Any] = field(default_factory=dict)
+    ports: Dict[str, JsonValue] = field(default_factory=dict)
+    mounts: Dict[str, JsonValue] = field(default_factory=dict)
     ip: Optional[str] = None
     state: Optional[str] = None
 
@@ -69,7 +70,7 @@ class TerraformResult:
     containers: Dict[str, ContainerInfo] = field(default_factory=dict)
     # Raw terraform outputs as {name: value}. Complex values (dicts, lists)
     # are preserved as-is. Vars with from_output=<name> read this dict.
-    outputs: Dict[str, Any] = field(default_factory=dict)
+    outputs: Dict[str, JsonValue] = field(default_factory=dict)
 
 
 TerraformPromise = Promise[

@@ -10,6 +10,7 @@ from typing import Any, Dict
 
 from zeropoint_agent.hw_probe import HWProbe
 from zeropoint_agent.inode import INode, NodeResult, ResolveMode
+from zeropoint_agent.json_types import JsonValue
 from zeropoint_agent.nodes.hw.disks import _node_segment
 
 
@@ -17,7 +18,7 @@ from zeropoint_agent.nodes.hw.disks import _node_segment
 class HardwareDeviceResult:
     kind: str
     stable_id: str
-    attributes: Dict[str, Any] = field(default_factory=dict)
+    attributes: Dict[str, JsonValue] = field(default_factory=dict)
 
 
 def _read(path: Path) -> str:
@@ -126,7 +127,7 @@ _PROBES = {
 class HardwareDevice(INode[None, HardwareDeviceResult]):
     kind: str
     stable_id: str
-    attributes: Dict[str, Any] = field(default_factory=dict)
+    attributes: Dict[str, JsonValue] = field(default_factory=dict)
 
     def resolve(self, input, mode: ResolveMode) -> NodeResult[HardwareDeviceResult]:
         if mode == ResolveMode.MOCK:

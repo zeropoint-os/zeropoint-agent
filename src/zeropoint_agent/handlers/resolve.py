@@ -3,16 +3,20 @@
 from __future__ import annotations
 
 import logging
+import uuid
 from urllib.parse import unquote
 
 from fastapi import APIRouter, HTTPException, Request
 
+from zeropoint_agent.graph_transaction import graph_transaction
 from zeropoint_agent.handlers import ResolveRequest
-from zeropoint_agent.inode import ResolveMode
+from zeropoint_agent.inode import NodeStatus, ResolveMode
 from zeropoint_agent.interaction import (
-    GraphRunRestResource,
+    OperationResponseUnion,
+    ResolveResponse,
     interaction_from_checkpoint,
 )
+from zeropoint_agent.nodes.system.reboot import Reboot, current_boot_id
 from zeropoint_agent.query import query_dag
 
 logger = logging.getLogger(__name__)
@@ -110,7 +114,7 @@ def _run_response(request: Request, run_id: str) -> dict:
     response = {
         "ok": status == "succeeded",
         "accepted": status not in {"failed", "cancelled", "superseded"},
-        "run_id": run_id,
+        "operation_id": run_id,
         "status": status,
         "internal_status": internal_status,
         "interaction_required": interaction_required,
@@ -121,10 +125,10 @@ def _run_response(request: Request, run_id: str) -> dict:
         "updated_at": description.get("updated_at"),
         "completed_at": description.get("completed_at"),
         "controls": {
-            "cancellation": "graph-run",
+            "cancellation": "operation",
             "pause": "scheduler-boundary",
             "progress": "node-counts",
-            "checkpoint": "run-ledger",
+            "checkpoint": "operation-ledger",
         },
         "summary": description["summary"],
         "needs_reboot": bool(reboot_nodes),
@@ -162,7 +166,7 @@ async def _resolve_cycle(
 
 @router.post(
     "/resolve",
-    response_model=GraphRunRestResource,
+    response_model=ResolveResponse,
     response_model_exclude_none=True,
 )
 async def resolve_graph(body: ResolveRequest, request: Request):
@@ -180,7 +184,7 @@ async def resolve_graph(body: ResolveRequest, request: Request):
 
 @router.post(
     "/resolve/{pattern:path}",
-    response_model=GraphRunRestResource,
+    response_model=ResolveResponse,
     response_model_exclude_none=True,
 )
 async def resolve_subgraph(pattern: str, body: ResolveRequest, request: Request):
@@ -197,52 +201,104 @@ async def resolve_subgraph(pattern: str, body: ResolveRequest, request: Request)
         raise HTTPException(status_code=500, detail=str(error))
 
 
+@router.post(
+    "/reboot",
+    response_model=ResolveResponse,
+    response_model_exclude_none=True,
+)
+async def reboot(body: ResolveRequest, request: Request):
+    dag = request.app.state.dag
+    if "system" not in dag.nodes:
+        raise HTTPException(
+            status_code=409,
+            detail="system root is not present in the graph",
+        )
+    request_id = uuid.uuid4().hex
+    requested_boot_id = current_boot_id()
+    with graph_transaction(dag):
+        if "system/reboot" not in dag.nodes:
+            dag.add(
+                "system/reboot",
+                Reboot(
+                    request_id=request_id,
+                    requested_boot_id=requested_boot_id,
+                ),
+                parents=["system"],
+                perms="r--",
+            )
+        else:
+            entry = dag.get("system/reboot")
+            entry.node.request_id = request_id
+            entry.node.requested_boot_id = requested_boot_id
+            entry.status = NodeStatus.PENDING
+            entry.output = None
+            entry.error = None
+            request.app.state.store.set_config(
+                "system/reboot",
+                {
+                    "request_id": request_id,
+                    "requested_boot_id": requested_boot_id,
+                },
+            )
+            request.app.state.store.update_status(
+                "system/reboot",
+                NodeStatus.PENDING.value,
+            )
+    mode = _effective_mode(body.mode, request)
+    operation = request.app.state.graph_runner.start(
+        mode,
+        node_ids=["system", "system/reboot"],
+        pattern="system/reboot",
+    )
+    return _run_response(request, operation.id)
+
+
 @router.get(
-    "/runs/{run_id}",
-    response_model=GraphRunRestResource,
+    "/operations/{operation_id}",
+    response_model=OperationResponseUnion,
     response_model_exclude_none=True,
 )
-async def get_graph_run(run_id: str, request: Request):
+async def get_graph_operation(operation_id: str, request: Request):
     try:
-        return _run_response(request, run_id)
+        return _run_response(request, operation_id)
     except KeyError as error:
         raise HTTPException(status_code=404, detail=str(error))
 
 
 @router.post(
-    "/runs/{run_id}/cancel",
-    response_model=GraphRunRestResource,
+    "/operations/{operation_id}/cancel",
+    response_model=OperationResponseUnion,
     response_model_exclude_none=True,
 )
-async def cancel_graph_run(run_id: str, request: Request):
+async def cancel_graph_operation(operation_id: str, request: Request):
     try:
-        request.app.state.graph_runner.cancel(run_id)
-        return _run_response(request, run_id)
+        request.app.state.graph_runner.cancel(operation_id)
+        return _run_response(request, operation_id)
     except KeyError as error:
         raise HTTPException(status_code=404, detail=str(error))
 
 
 @router.post(
-    "/runs/{run_id}/pause",
-    response_model=GraphRunRestResource,
+    "/operations/{operation_id}/pause",
+    response_model=OperationResponseUnion,
     response_model_exclude_none=True,
 )
-async def pause_graph_run(run_id: str, request: Request):
+async def pause_graph_operation(operation_id: str, request: Request):
     try:
-        request.app.state.graph_runner.pause(run_id)
-        return _run_response(request, run_id)
+        request.app.state.graph_runner.pause(operation_id)
+        return _run_response(request, operation_id)
     except KeyError as error:
         raise HTTPException(status_code=404, detail=str(error))
 
 
 @router.post(
-    "/runs/{run_id}/resume",
-    response_model=GraphRunRestResource,
+    "/operations/{operation_id}/resume",
+    response_model=OperationResponseUnion,
     response_model_exclude_none=True,
 )
-async def resume_graph_run(run_id: str, request: Request):
+async def resume_graph_operation(operation_id: str, request: Request):
     try:
-        request.app.state.graph_runner.resume(run_id)
-        return _run_response(request, run_id)
+        request.app.state.graph_runner.resume(operation_id)
+        return _run_response(request, operation_id)
     except KeyError as error:
         raise HTTPException(status_code=404, detail=str(error))

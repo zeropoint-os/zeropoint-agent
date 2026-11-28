@@ -35,7 +35,7 @@ export interface HealthResponse {
 export interface ResolveResponse {
     ok: boolean;
     accepted?: boolean;
-    run_id: string;
+    operation_id: string;
     status: string;
     mode: string;
     summary: Record<string, number>;
@@ -82,7 +82,7 @@ export async function fetchHealth(): Promise<HealthResponse> {
     return r.json();
 }
 
-const TERMINAL_RUN_STATUSES = new Set([
+const TERMINAL_OPERATION_STATUSES = new Set([
     'succeeded',
     'failed',
     'cancelled',
@@ -90,17 +90,19 @@ const TERMINAL_RUN_STATUSES = new Set([
     'requires_interaction',
 ]);
 
-async function waitForRun(initial: ResolveResponse): Promise<ResolveResponse> {
-    let run = initial;
-    while (!TERMINAL_RUN_STATUSES.has(run.status)) {
+async function waitForOperation(initial: ResolveResponse): Promise<ResolveResponse> {
+    let operation = initial;
+    while (!TERMINAL_OPERATION_STATUSES.has(operation.status)) {
         await new Promise(resolve => setTimeout(resolve, 250));
-        const response = await fetch(`${BASE}/graph/runs/${encodeURIComponent(run.run_id)}`);
+        const response = await fetch(
+            `${BASE}/graph/operations/${encodeURIComponent(operation.operation_id)}`,
+        );
         if (!response.ok) {
-            throw new Error(`Failed to poll graph run: HTTP ${response.status}`);
+            throw new Error(`Failed to poll graph operation: HTTP ${response.status}`);
         }
-        run = await response.json();
+        operation = await response.json();
     }
-    return run;
+    return operation;
 }
 
 async function startResolve(url: string, mode: string): Promise<ResolveResponse> {
@@ -110,9 +112,9 @@ async function startResolve(url: string, mode: string): Promise<ResolveResponse>
         body: JSON.stringify({ mode }),
     });
     if (!response.ok) {
-        throw new Error(`Failed to start graph run: HTTP ${response.status}`);
+        throw new Error(`Failed to start graph operation: HTTP ${response.status}`);
     }
-    return waitForRun(await response.json());
+    return waitForOperation(await response.json());
 }
 
 export async function resolve(mode: string = 'mock'): Promise<ResolveResponse> {
@@ -154,11 +156,11 @@ export async function deleteNode(id: string) {
     const result = await asResult<ResolveResponse>(r);
     if (result.error || !result.ok) return result;
     try {
-        const run = await waitForRun(result.ok);
-        if (run.status !== 'succeeded') {
-            return { error: `Remove run ${run.status}`, status: 409 };
+        const operation = await waitForOperation(result.ok);
+        if (operation.status !== 'succeeded') {
+            return { error: `Remove operation ${operation.status}`, status: 409 };
         }
-        return { ok: run, status: 200 };
+        return { ok: operation, status: 200 };
     } catch (error) {
         return { error: error instanceof Error ? error.message : String(error), status: 500 };
     }
@@ -170,11 +172,11 @@ export async function resolveNode(id: string, mode: string = 'live') {
         ? `${BASE}/graph/resolve/${encodePath(id)}`
         : `${BASE}/graph/resolve`;
     try {
-        const run = await startResolve(url, mode);
-        if (run.status === 'failed' || run.status === 'cancelled' || run.status === 'superseded') {
-            return { error: `Graph run ${run.status}`, status: 409 };
+        const operation = await startResolve(url, mode);
+        if (operation.status === 'failed' || operation.status === 'cancelled' || operation.status === 'superseded') {
+            return { error: `Graph operation ${operation.status}`, status: 409 };
         }
-        return { ok: run, status: 200 };
+        return { ok: operation, status: 200 };
     } catch (error) {
         return { error: error instanceof Error ? error.message : String(error), status: 500 };
     }

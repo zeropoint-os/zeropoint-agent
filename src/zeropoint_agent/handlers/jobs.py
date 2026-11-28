@@ -5,7 +5,7 @@ from typing import Optional
 from fastapi import APIRouter, HTTPException, Request
 
 from zeropoint_agent.interaction import (
-    PromiseRestResource,
+    PromiseResponse,
     interaction_from_checkpoint,
 )
 
@@ -29,7 +29,7 @@ async def list_promises(
 
 @router.get(
     "/promises/{promise_id}",
-    response_model=PromiseRestResource,
+    response_model=PromiseResponse,
     response_model_exclude_none=True,
 )
 async def get_promise(promise_id: str, request: Request):
