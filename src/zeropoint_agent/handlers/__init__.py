@@ -10,7 +10,7 @@ from zeropoint_agent import (
     SystemDocker, DockerNetwork, NvidiaGpu, AmdGpu, SystemEnvoy, Reboot,
     Disks, HardwareDevice, HardwareInventory,
     Disk, Partition, Format, Mount, MountDir,
-    Var, NamespacedVar, OutputVar, DirectoryVar, Namespace,
+    Var, NamespacedVar, OutputVar, DirectoryVar, Namespace, LinkNode,
     Module, Terraform, Exposure, Service,
 )
 
@@ -36,6 +36,7 @@ NODE_REGISTRY = {
     "output": OutputVar,
     "dir": DirectoryVar,
     "namespace": Namespace,
+    "link": LinkNode,
     "module": Module,
     "terraform": Terraform,
     "exposure": Exposure,

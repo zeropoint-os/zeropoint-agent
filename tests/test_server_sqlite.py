@@ -224,6 +224,60 @@ class ServerSQLiteTests(unittest.TestCase):
                     self.assertEqual(module["type"], "Module")
                     self.assertEqual(child["producer_id"], "modules/demo")
 
+    def test_link_node_is_creatable_resolvable_and_persistent(self):
+        with tempfile.TemporaryDirectory() as root:
+            with patch.dict(os.environ, {
+                "ZEROPOINT_ROOT_PATH": root,
+                "ZEROPOINT_MODE": "mock",
+                "ZEROPOINT_MDNS_ADVERTISE": "0",
+                "ZEROPOINT_XDS_PORT": "0",
+            }, clear=False):
+                app = create_app()
+                with TestClient(app) as client:
+                    target = client.post("/api/graph/nodes", json={
+                        "id": "settings",
+                        "type": "namespace",
+                        "config": {
+                            "name": "settings",
+                            "description": "Settings target.",
+                        },
+                        "parents": [],
+                        "perms": "rw*",
+                    })
+                    self.assertEqual(target.status_code, 200, target.text)
+                    created = client.post("/api/graph/nodes", json={
+                        "id": "settings_shortcut",
+                        "type": "link",
+                        "config": {"target_id": "settings"},
+                        "parents": [],
+                        "perms": "rwd",
+                    })
+                    self.assertEqual(created.status_code, 200, created.text)
+                    resolved = client.post(
+                        "/api/graph/resolve/settings_shortcut",
+                        json={"mode": "mock"},
+                    )
+                    self.assertEqual(resolved.status_code, 200, resolved.text)
+                    self.assertEqual(resolved.json()["status"], "succeeded")
+                    schema = client.get("/api/node-types/link").json()
+                    self.assertEqual(schema["class_name"], "LinkNode")
+                    self.assertEqual(schema["fields"], [{
+                        "name": "target_id",
+                        "type": "string",
+                        "required": True,
+                    }])
+
+                reloaded = create_app()
+                with TestClient(reloaded) as client:
+                    shortcut = client.get(
+                        "/api/graph/nodes/settings_shortcut"
+                    ).json()
+                    self.assertEqual(shortcut["type"], "LinkNode")
+                    self.assertEqual(
+                        shortcut["config"]["target_id"],
+                        "settings",
+                    )
+
     def test_delete_uses_persistent_removal_run(self):
         with tempfile.TemporaryDirectory() as root:
             with patch.dict(os.environ, {

@@ -23,7 +23,7 @@ from zeropoint_agent.nodes.hw import (
     MountDir,
 )
 from zeropoint_agent.nodes.config import (
-    Var, Namespace, NamespacedVar, OutputVar, DirectoryVar,
+    Var, Namespace, NamespacedVar, OutputVar, DirectoryVar, LinkNode,
 )
 from zeropoint_agent.nodes.user import Module, Terraform, Exposure, Service
 
@@ -34,6 +34,6 @@ __all__ = [
     "Disks", "HardwareDevice", "HardwareInventory",
     "Disk", "Partition", "Format", "Mount", "MountDir",
     "Var", "NamespacedVar", "OutputVar", "DirectoryVar",
-    "Namespace",
+    "Namespace", "LinkNode",
     "Module", "Terraform", "Exposure", "Service",
 ]

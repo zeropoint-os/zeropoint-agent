@@ -11,7 +11,7 @@ from .nodes import (
     SystemDocker, DockerNetwork, NvidiaGpu, AmdGpu, SystemEnvoy, Reboot,
     Disks, HardwareDevice, HardwareInventory,
     Disk, Partition, Format, Mount, MountDir,
-    Var, NamespacedVar, OutputVar, DirectoryVar, Namespace,
+    Var, NamespacedVar, OutputVar, DirectoryVar, Namespace, LinkNode,
     Module, Terraform, Exposure, Service,
 )
 
@@ -31,7 +31,7 @@ from .nodes.hw import (
     MountResult,
     MountDirResult,
 )
-from .nodes.config import VarResult, NamespaceResult
+from .nodes.config import VarResult, NamespaceResult, LinkResult
 from .nodes.user import TerraformResult, ExposureResult, ServiceResult
 from .integrations.tailscale import (
     SystemTailscale,
@@ -49,13 +49,13 @@ __all__ = [
     "NvidiaGpu", "AmdGpu", "SystemEnvoy", "Reboot",
     "Disks", "HardwareDevice", "HardwareInventory",
     "Disk", "Partition", "Format", "Mount", "MountDir",
-    "Var", "NamespacedVar", "OutputVar", "DirectoryVar", "Namespace",
+    "Var", "NamespacedVar", "OutputVar", "DirectoryVar", "Namespace", "LinkNode",
     "Module", "Terraform", "Exposure", "Service",
     "NvidiaGpuResult", "AmdGpuResult", "SystemEnvoyResult", "RebootResult",
     "DisksResult", "HardwareDeviceResult", "HardwareInventoryResult",
     "DiskResult", "PartitionResult", "FormatResult",
     "MountResult", "MountDirResult",
-    "VarResult", "NamespaceResult",
+    "VarResult", "NamespaceResult", "LinkResult",
     "TerraformResult", "ExposureResult", "ServiceResult",
     "SystemTailscale", "SystemTailscaleResult",
     "TailnetExposure", "TailnetExposureResult",
