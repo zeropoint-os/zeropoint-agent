@@ -59,7 +59,40 @@ class ResolveRequest(BaseModel):
     mode: Optional[str] = None
 
 
-def node_to_dict(nid: str, entry, dag=None) -> dict:
+def node_relationships(dag) -> Dict[str, Dict[str, List[str]]]:
+    relationships = {
+        node_id: {
+            "parents": [],
+            "inputs": [],
+            "outputs": [],
+            "children": [],
+            "links": [],
+        }
+        for node_id in dag.nodes
+    }
+    for node_id, entry in dag.nodes.items():
+        owner = node_id.rpartition("/")[0] or None
+        if owner in dag.nodes:
+            relationships[node_id]["parents"].append(owner)
+            tags = entry.tags
+            bucket = (
+                "inputs" if "input" in tags
+                else "outputs" if "output" in tags
+                else "children"
+            )
+            relationships[owner][bucket].append(node_id)
+        for parent_id in entry.parents:
+            if parent_id == owner or parent_id not in relationships:
+                continue
+            relationships[node_id]["links"].append(parent_id)
+            relationships[parent_id]["links"].append(node_id)
+    for value in relationships.values():
+        for key in value:
+            value[key] = sorted(set(value[key]))
+    return relationships
+
+
+def node_to_dict(nid: str, entry, dag=None, relationships=None) -> dict:
     """Convert a node entry to a JSON-friendly dict.
 
     If `dag` is provided, include `effective_perms` (resolved across
@@ -79,6 +112,8 @@ def node_to_dict(nid: str, entry, dag=None) -> dict:
         "producer_id": entry.producer_id,
     }
     if dag is not None:
+        relation_values = (relationships or node_relationships(dag))[nid]
+        result.update(relation_values)
         try:
             result["effective_perms"] = dag.effective_perms(nid)
         except Exception:

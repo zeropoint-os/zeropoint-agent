@@ -23,13 +23,15 @@
  * `onNavigateTo` props; the inspector renders the affordance.
  */
 
-import type { DagNode, NodeTypeSchema, FieldSchema } from './api';
+import type { DagNode } from './types';
+import type { NodeTypeSchema, FieldSchema } from './nodeSchemas';
 import { getWidget } from './widgets/registry';
 import { listStandardFields } from './widgets/standard-fields';
 // Side-effect imports register the built-in widgets and fields.
 import './widgets/builtin';
 import { useState } from 'preact/hooks';
 import { LinkIcon, UnlinkIcon } from './icons';
+import { Tile } from './Tile';
 
 const VAR_TYPES = new Set(['Var', 'NamespacedVar', 'OutputVar', 'DirectoryVar']);
 
@@ -54,6 +56,7 @@ interface Props {
     onUnlink?: () => void;
     /** Called when the user clicks a linked value to navigate to its target. */
     onNavigateTo?: (id: string) => void;
+    onAddChild?: () => void;
 }
 
 interface Row {
@@ -67,7 +70,7 @@ interface Row {
 
 /** Build rows for read mode: schema + standard fields + leftover config. */
 function readRows(node: DagNode, schema?: NodeTypeSchema): Row[] {
-    const config = node.config || {};
+    const config = node.config as Record<string, unknown>;
     const seen = new Set<string>();
     const rows: Row[] = [];
 
@@ -126,7 +129,7 @@ function editRows(
 
 export function PropertyInspector(props: Props) {
     const { node, schema, editable, values, onChange,
-            allNodes, onLink, onUnlink, onNavigateTo } = props;
+            allNodes, onLink, onUnlink, onNavigateTo, onAddChild } = props;
     let rows: Row[];
     if (editable) {
         if (!values || !onChange) {
@@ -158,7 +161,16 @@ export function PropertyInspector(props: Props) {
     return (
         <div class="detail-section">
             <div class="detail-section-title">properties</div>
-            <FieldList rows={rows} editable={editable} linkCtx={linkCtx} />
+            <FieldList
+                rows={rows}
+                editable={editable}
+                linkCtx={linkCtx}
+                relationCtx={{
+                    allNodes: allNodes || [],
+                    onNavigateTo,
+                    onAddChild,
+                }}
+            />
         </div>
     );
 }
@@ -173,10 +185,64 @@ interface LinkContext {
     onNavigateTo?: (id: string) => void;
 }
 
-/** Find a Var-typed parent of `node`, if any (the link target). */
+interface RelationshipContext {
+    allNodes: DagNode[];
+    onNavigateTo?: (id: string) => void;
+    onAddChild?: () => void;
+}
+
+function RelationshipField({ name, ids, context }: {
+    name: string;
+    ids: string[];
+    context: RelationshipContext;
+}) {
+    const [open, setOpen] = useState(false);
+    const byId = new Map(context.allNodes.map(node => [node.id, node]));
+    const nodes = ids.map(id => byId.get(id)).filter(Boolean) as DagNode[];
+    const canAdd = name === 'children' && !!context.onAddChild;
+    if (nodes.length === 0 && !canAdd) return null;
+    return (
+        <div class="detail-field-collapsible">
+            <button
+                type="button"
+                class={`disclosure ${open ? 'open' : ''}`}
+                onClick={() => setOpen(value => !value)}
+                aria-expanded={open}
+            >
+                <span class="disclosure-chevron">{open ? '▾' : '▸'}</span>
+                <span class="disclosure-name">{name}</span>
+            </button>
+            {open && (
+                <div class="nested-body">
+                    <div class="tiles" style="padding: 0;">
+                        {nodes.map(node => (
+                            <Tile
+                                key={node.id}
+                                node={node}
+                                onClick={() => context.onNavigateTo?.(node.id)}
+                            />
+                        ))}
+                        {canAdd && (
+                            <button
+                                class="tile tile-add"
+                                onClick={context.onAddChild}
+                                aria-label="add child"
+                            >
+                                <div class="tile-add-icon">+</div>
+                                <div class="tile-add-label">add</div>
+                            </button>
+                        )}
+                    </div>
+                </div>
+            )}
+        </div>
+    );
+}
+
+/** Find a Var-typed relationship of `node`, if any (the link target). */
 function findVarParent(node: DagNode, allNodes: DagNode[]): string | null {
     const byId = new Map(allNodes.map(n => [n.id, n]));
-    for (const pid of node.parents) {
+    for (const pid of node.links) {
         const parent = byId.get(pid);
         if (parent && VAR_TYPES.has(parent.type)) return pid;
     }
@@ -184,26 +250,48 @@ function findVarParent(node: DagNode, allNodes: DagNode[]): string | null {
 }
 
 /** Renders a list of rows; used recursively by ObjectWidget too. */
-export function FieldList({ rows, editable, linkCtx }: {
-    rows: Row[]; editable?: boolean; linkCtx?: LinkContext;
+export function FieldList({ rows, editable, linkCtx, relationCtx }: {
+    rows: Row[];
+    editable?: boolean;
+    linkCtx?: LinkContext;
+    relationCtx?: RelationshipContext;
 }) {
     return (
         <>
             {rows.map(row => (
-                <Field key={row.name} row={row} editable={editable} linkCtx={linkCtx} />
+                <Field
+                    key={row.name}
+                    row={row}
+                    editable={editable}
+                    linkCtx={linkCtx}
+                    relationCtx={relationCtx}
+                />
             ))}
         </>
     );
 }
 
-function Field({ row, editable, linkCtx }: {
-    row: Row; editable?: boolean; linkCtx?: LinkContext;
+function Field({ row, editable, linkCtx, relationCtx }: {
+    row: Row;
+    editable?: boolean;
+    linkCtx?: LinkContext;
+    relationCtx?: RelationshipContext;
 }) {
     const isEditable = editable && !!row.onChange;
 
     // Linking applies only to the 'value' row when the inspected node
     // is a Var. Pass linkCtx through for that case.
     const isValueRow = !!linkCtx && row.name === 'value';
+
+    if (!isEditable && row.type === 'relations' && relationCtx) {
+        return (
+            <RelationshipField
+                name={row.name}
+                ids={Array.isArray(row.value) ? row.value : []}
+                context={relationCtx}
+            />
+        );
+    }
 
     // In read mode, object/list rows render as a single-column
     // collapsible: chevron + name + summary on top, indented body below.
@@ -334,19 +422,11 @@ function ValueWithLinking({ row, isEditable, linkCtx, Widget }: {
 function CollapsibleField({ row }: { row: Row }) {
     const value = row.value;
     const isArr = Array.isArray(value);
-    const count = isArr
-        ? (value as any[]).length
-        : Object.keys(value as Record<string, any>).length;
-    const summary = isArr
-        ? `[${count} item${count === 1 ? '' : 's'}]`
-        : `{${count} field${count === 1 ? '' : 's'}}`;
     const nestedRows = isArr
         ? rowsFromList(value as any[])
         : rowsFromObject(value as Record<string, any>);
 
-    return (
-        <CollapsibleRow name={row.name} summary={summary} rows={nestedRows} />
-    );
+    return <CollapsibleRow name={row.name} rows={nestedRows} />;
 }
 
 export function rowsFromObject(obj: Record<string, any>): Row[] {
@@ -355,10 +435,10 @@ export function rowsFromObject(obj: Record<string, any>): Row[] {
     }));
 }
 
-/** Reusable collapsible row: chevron + name + summary, body indented underneath. */
+/** Reusable collapsible row: chevron + name, body indented underneath. */
 export function CollapsibleRow({
-    name, summary, rows,
-}: { name: string; summary: string; rows: Row[] }) {
+    name, rows,
+}: { name: string; rows: Row[] }) {
     const [open, setOpen] = useState(false);
     return (
         <div class="detail-field-collapsible">
@@ -370,7 +450,6 @@ export function CollapsibleRow({
             >
                 <span class="disclosure-chevron">{open ? '▾' : '▸'}</span>
                 <span class="disclosure-name">{name}</span>
-                {!open && <span class="disclosure-summary">{summary}</span>}
             </button>
             {open && (
                 <div class="nested-body">

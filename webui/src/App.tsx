@@ -1,6 +1,8 @@
 import { useState, useEffect } from 'preact/hooks';
-import type { DagNode, DagEdge, HealthResponse, NodeTypeSchema } from './api';
-import { fetchDag, fetchHealth, fetchNodeTypes, resolve } from './api';
+import { getGraph, getHealth, startResolve } from '@zeropoint/api-client';
+import type { DagNode, DagEdge, HealthResponse } from './types';
+import type { NodeTypeSchema } from './nodeSchemas';
+import { fetchNodeTypes } from './nodeSchemas';
 import { NodeDetail } from './NodeDetail';
 import { NewNodePage } from './NewNodePage';
 import { Tile } from './Tile';
@@ -73,8 +75,7 @@ export function App() {
         useState<Record<string, NodeTypeSchema>>({});
     useEffect(() => {
         fetchNodeTypes()
-            .then(r => {
-                const byPicker = r.types || {};
+            .then(byPicker => {
                 const byClass: Record<string, NodeTypeSchema> = {};
                 for (const s of Object.values(byPicker)) {
                     if (s.class_name) byClass[s.class_name] = s;
@@ -141,7 +142,12 @@ export function App() {
 
     const load = async () => {
         try {
-            const [dag, h] = await Promise.all([fetchDag(), fetchHealth()]);
+            const [graphResult, healthResult] = await Promise.all([getGraph(), getHealth()]);
+            if (graphResult.error) throw graphResult.error;
+            if (healthResult.error) throw healthResult.error;
+            const dag = graphResult.data;
+            const h = healthResult.data;
+            if (!dag || !h) throw new Error('API returned no data');
             setNodes(dag.nodes || []);
             setEdges(dag.edges || []);
             setHealth(h);
@@ -171,13 +177,12 @@ export function App() {
     const siblings = previousId ? (cm.get(previousId) || []) : roots;
 
     const handleResolve = async () => {
-        const mode = health?.mode || 'mock';
-        await resolve(mode);
+        const result = await startResolve();
+        if (result.error) throw result.error;
         await load();
     };
 
     const total = health?.graph?.nodes || 0;
-    const mode = health?.mode || 'mock';
     const statusSummary = health?.graph?.statuses || {};
 
     // Empty state
@@ -195,7 +200,6 @@ export function App() {
                 </div>
                 <div class="status-bar">
                     <span>0 nodes</span>
-                    <span class="mode">{mode}</span>
                 </div>
             </div>
         );
@@ -270,13 +274,11 @@ export function App() {
                         {roots.map(rootId => {
                             const node = nodeMap.get(rootId);
                             if (!node) return null;
-                            const descendants = countDescendants(rootId, cm);
                             return (
                                 <Tile
                                     key={rootId}
                                     node={node}
                                     onClick={() => navigate(rootId)}
-                                    childCount={descendants}
                                 />
                             );
                         })}
@@ -299,25 +301,10 @@ export function App() {
 
             <div class="status-bar">
                 <span>{total} nodes</span>
-                <span class="mode">{mode}</span>
                 <button class="btn primary" onClick={handleResolve}>⚡ resolve</button>
             </div>
         </div>
     );
-}
-
-function countDescendants(id: string, cm: Map<string, string[]>): number {
-    let count = 0;
-    const queue = cm.get(id) || [];
-    const visited = new Set<string>();
-    while (queue.length > 0) {
-        const child = queue.shift()!;
-        if (visited.has(child)) continue;
-        visited.add(child);
-        count++;
-        queue.push(...(cm.get(child) || []));
-    }
-    return count;
 }
 
 /** Stable wrapper around NewNodePage so its component identity (and

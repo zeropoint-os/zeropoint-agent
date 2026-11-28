@@ -9,72 +9,30 @@ import logging.handlers
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from fastapi.openapi.utils import get_openapi
 from fastapi.staticfiles import StaticFiles
 
 from zeropoint_agent.agent_discovery import AgentAdvertiser
 from zeropoint_agent.dag import DAG
 from zeropoint_agent.graph_transaction import graph_transaction
-from zeropoint_agent.graph_runner import GraphRunner
 from zeropoint_agent.hardware_monitor import HardwareMonitor
-from zeropoint_agent.jobs import JobManager
-from zeropoint_agent.nodes.core.shell_script import (
-    execute_shell_script_job,
-    execute_shell_script_verify_job,
-)
 from zeropoint_agent.nodes.system.docker import SystemDocker
 from zeropoint_agent.nodes.system.dockernetwork import DockerNetwork
 from zeropoint_agent.nodes.system.envoy import SystemEnvoy
-from zeropoint_agent.nodes.system.reboot import Reboot, execute_reboot_job
+from zeropoint_agent.nodes.system.reboot import Reboot
 from zeropoint_agent.nodes.config.namespace import Namespace
-from zeropoint_agent.nodes.config.directory import execute_directory_move_job
 from zeropoint_agent.nodes.config.var import Var
 from zeropoint_agent.nodes.hw.disks import Disks
 from zeropoint_agent.nodes.hw.inventory import HardwareInventory
-from zeropoint_agent.nodes.hw.format import (
-    execute_format_job,
-    execute_format_remove_job,
-)
-from zeropoint_agent.nodes.hw.mount import (
-    execute_mount_job,
-    execute_mount_remove_job,
-)
-from zeropoint_agent.nodes.hw.mountdir import execute_mountdir_job
-from zeropoint_agent.nodes.hw.partition import (
-    execute_partition_job,
-    execute_partition_remove_job,
-)
-from zeropoint_agent.nodes.user.service import Service
-from zeropoint_agent.integrations.tailscale.nodes import (
-    SystemTailscale,
-    TailnetExposure,
-)
-from zeropoint_agent.integrations.tailscale.jobs import execute_tailscale_enroll_job
-from zeropoint_agent.query import _get_all_descendants
-from zeropoint_agent.nodes.user.module import (
-    Terraform,
-    execute_terraform_destroy_job,
-    execute_terraform_job,
-)
-from zeropoint_agent.nodes.user.module_definition import (
-    MODULE_JOB_CONTROLS,
-    execute_module_prepare_job,
-)
-from zeropoint_agent.promise_controls import (
-    JobCancellation,
-    JobCheckpoint,
-    JobProgress,
-    ShellScriptCancellation,
-    ShellScriptProgress,
-    HardwareCancellation,
-    HardwareProgress,
-    TerraformCancellation,
-    TerraformProgress,
-)
+from zeropoint_agent.resolve_engine import ResolveAlreadyActive, ResolveEngine
 from zeropoint_agent.sqlite_store import SQLiteGraphStore
 from zeropoint_agent.identity import load_or_create_identity
 from zeropoint_agent.inode import ResolveMode
-from zeropoint_agent.handlers import health, dag, query, resolve, mutations, hw, modules, detect, node_types, links, expose, tailscale, jobs, meta, events
+from zeropoint_agent.handlers import health, dag, query, resolve, mutations, meta
+from zeropoint_agent.handlers.api_models import ApiError
 from zeropoint_agent.xds.runner import XdsRunner
 
 
@@ -141,24 +99,105 @@ def create_app() -> FastAPI:
         title="Zeropoint Agent API",
         version="2.0.0",
         lifespan=lifespan,
+        responses={
+            status: {"model": ApiError}
+            for status in (400, 403, 404, 409, 422, 500)
+        },
     )
     app.state.api_port = int(os.environ.get("ZEROPOINT_AGENT_PORT", "2370"))
+
+    @app.exception_handler(HTTPException)
+    async def http_error(_: Request, error: HTTPException):
+        detail = error.detail
+        code = {
+            400: "invalid_request",
+            403: "forbidden",
+            404: "not_found",
+            409: "conflict",
+        }.get(error.status_code, "internal_error")
+        return JSONResponse(
+            status_code=error.status_code,
+            content={
+                "code": code,
+                "message": detail if isinstance(detail, str) else "Request failed",
+                "details": None if isinstance(detail, str) else detail,
+            },
+        )
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(_: Request, error: RequestValidationError):
+        return JSONResponse(
+            status_code=422,
+            content={
+                "code": "validation_error",
+                "message": "Request validation failed",
+                "details": error.errors(),
+            },
+        )
 
     # Register route handlers
     app.include_router(health.router)
     graph_routers = (dag.router, resolve.router, query.router, mutations.router)
     for graph_router in graph_routers:
         app.include_router(graph_router, prefix="/api/graph")
-    app.include_router(hw.router)
-    app.include_router(modules.router)
-    app.include_router(detect.router)
-    app.include_router(node_types.router)
-    app.include_router(links.router)
-    app.include_router(expose.router)
-    app.include_router(tailscale.router)
-    app.include_router(jobs.router)
+    app.include_router(resolve.reboot_router)
     app.include_router(meta.router)
-    app.include_router(events.router)
+
+    error_contracts = {
+        ("POST", "/api/graph/nodes"): {400, 403, 409, 422, 500},
+        ("GET", "/api/graph/nodes/{node_id}"): {404, 422},
+        ("PUT", "/api/graph/nodes/{node_id}"): {400, 403, 404, 422, 500},
+        ("DELETE", "/api/graph/nodes/{node_id}"): {403, 404, 422, 500},
+        ("GET", "/api/graph/query/{pattern}"): {422},
+        ("GET", "/api/graph/health/{pattern}"): {422},
+        ("GET", "/api/graph/resolve"): {404},
+        ("POST", "/api/graph/resolve"): {409, 500},
+        ("POST", "/api/graph/resolve/cancel"): {404},
+        ("POST", "/api/graph/resolve/pause"): {404, 409},
+        ("POST", "/api/graph/resolve/resume"): {404, 409},
+        ("POST", "/api/reboot"): {409},
+    }
+    operation_ids = {
+        ("GET", "/api/graph"): "getGraph",
+        ("GET", "/api/graph/health"): "getGraphHealth",
+        ("GET", "/api/graph/health/{pattern}"): "getSubgraphHealth",
+        ("POST", "/api/graph/nodes"): "createNode",
+        ("GET", "/api/graph/nodes/{node_id}"): "getNode",
+        ("PUT", "/api/graph/nodes/{node_id}"): "updateNode",
+        ("DELETE", "/api/graph/nodes/{node_id}"): "deleteNodes",
+        ("GET", "/api/graph/query/{pattern}"): "queryGraph",
+        ("GET", "/api/graph/resolve"): "getResolve",
+        ("POST", "/api/graph/resolve"): "startResolve",
+        ("POST", "/api/graph/resolve/cancel"): "cancelResolve",
+        ("POST", "/api/graph/resolve/pause"): "pauseResolve",
+        ("POST", "/api/graph/resolve/resume"): "resumeResolve",
+        ("GET", "/api/health"): "getHealth",
+        ("GET", "/api/meta"): "getMetadata",
+        ("POST", "/api/reboot"): "reboot",
+    }
+
+    def openapi():
+        if app.openapi_schema is not None:
+            return app.openapi_schema
+        schema = get_openapi(
+            title=app.title,
+            version=app.version,
+            routes=app.routes,
+        )
+        error_codes = {"400", "403", "404", "409", "422", "500"}
+        for path, methods in schema["paths"].items():
+            for method, operation in methods.items():
+                operation["operationId"] = operation_ids[(method.upper(), path)]
+                allowed = {
+                    str(code)
+                    for code in error_contracts.get((method.upper(), path), set())
+                }
+                for code in error_codes - allowed:
+                    operation["responses"].pop(code, None)
+        app.openapi_schema = schema
+        return schema
+
+    app.openapi = openapi
 
     webui_dist = Path(os.environ.get("ZEROPOINT_WEBUI_DIST", "webui/dist"))
     if webui_dist.is_dir():
@@ -300,77 +339,7 @@ def create_app() -> FastAPI:
                             parents=parents,
                             perms=perms,
                         )
-        app.state.jobs = JobManager(app.state.store)
-        app.state.jobs.register_executor(
-            "node.shell_script",
-            execute_shell_script_job,
-            cancellation=ShellScriptCancellation,
-            progress=ShellScriptProgress,
-        )
-        app.state.jobs.register_executor(
-            "node.shell_script.verify",
-            execute_shell_script_verify_job,
-            cancellation=ShellScriptCancellation,
-            progress=ShellScriptProgress,
-        )
-        app.state.jobs.register_executor(
-            "node.terraform",
-            execute_terraform_job,
-            cancellation=TerraformCancellation,
-            progress=TerraformProgress,
-        )
-        app.state.jobs.register_executor(
-            "node.terraform.destroy",
-            execute_terraform_destroy_job,
-            cancellation=TerraformCancellation,
-            progress=TerraformProgress,
-        )
-        app.state.jobs.register_executor(
-            "node.module.prepare",
-            execute_module_prepare_job,
-            cancellation=MODULE_JOB_CONTROLS["cancellation"],
-            pausing=MODULE_JOB_CONTROLS["pausing"],
-            progress=MODULE_JOB_CONTROLS["progress"],
-            checkpoint=MODULE_JOB_CONTROLS["checkpoint"],
-        )
-        for kind, executor in (
-            ("tailscale.enroll", execute_tailscale_enroll_job),
-        ):
-            app.state.jobs.register_executor(
-                kind,
-                executor,
-                cancellation=JobCancellation,
-                progress=JobProgress,
-                checkpoint=JobCheckpoint,
-            )
-        for kind, executor in (
-            ("node.partition", execute_partition_job),
-            ("node.partition.remove", execute_partition_remove_job),
-            ("node.format", execute_format_job),
-            ("node.format.remove", execute_format_remove_job),
-            ("node.mount", execute_mount_job),
-            ("node.mount.remove", execute_mount_remove_job),
-            ("node.mountdir", execute_mountdir_job),
-            ("node.directory.move", execute_directory_move_job),
-            ("system.reboot", execute_reboot_job),
-        ):
-            app.state.jobs.register_executor(
-                kind,
-                executor,
-                cancellation=HardwareCancellation,
-                progress=HardwareProgress,
-            )
-        app.state.graph_runner = GraphRunner(
-            app.state.dag, app.state.store, app.state.jobs
-        )
         event_loop = asyncio.get_running_loop()
-        app.state.jobs.set_promise_callback(
-            lambda run_id, promise_id: event_loop.call_soon_threadsafe(
-                app.state.graph_runner.on_promise_terminal,
-                run_id,
-                promise_id,
-            )
-        )
         logger.info("Graph store initialized (%d nodes loaded)",
                     len(app.state.dag.nodes))
 
@@ -378,6 +347,11 @@ def create_app() -> FastAPI:
         mode_str = os.environ.get("ZEROPOINT_MODE", "mock")
         app.state.default_mode = mode_str
         logger.info("Default resolve mode: %s", mode_str)
+        app.state.resolve_engine = ResolveEngine(
+            app.state.dag,
+            app.state.store,
+            ResolveMode(mode_str),
+        )
 
         # xDS server: runs in every mode. In mock mode SystemEnvoy.resolve
         # returns mock state without touching docker; in live mode it
@@ -392,63 +366,7 @@ def create_app() -> FastAPI:
         except Exception as e:
             logger.warning("xDS server start failed (continuing without): %s", e)
 
-        app.state.jobs.start()
-        app.state.graph_runner.resume_incomplete()
-
-        # Runtime sinks, live hardware roots and local Terraform modules need
-        # process-local reconciliation after every start. Docker restart
-        # policies are not a sufficient source of truth: containers can remain
-        # stopped after host shutdown or storage-mount ordering changes.
-        runtime_types = (Disks, HardwareInventory, Reboot)
-        if app.state.xds is not None:
-            runtime_types += (
-                SystemEnvoy,
-                Service,
-                SystemTailscale,
-                TailnetExposure,
-            )
-        runtime_node_set = {
-            node_id
-            for node_id, entry in app.state.dag.nodes.items()
-            if isinstance(entry.node, runtime_types)
-            and not (
-                isinstance(entry.node, Reboot)
-                and not entry.node.request_id
-            )
-        }
-        for node_id, entry in app.state.dag.nodes.items():
-            if not isinstance(entry.node, Terraform):
-                continue
-            runtime_node_set.add(node_id)
-            runtime_node_set.update(
-                _get_all_descendants(app.state.dag, node_id)
-            )
-        pending = list(runtime_node_set)
-        while pending:
-            node_id = pending.pop()
-            for parent_id in app.state.dag.get(node_id).parents:
-                if parent_id in runtime_node_set:
-                    continue
-                parent = app.state.dag.get(parent_id)
-                if parent.status.value in {"success", "success_skip"}:
-                    continue
-                runtime_node_set.add(parent_id)
-                pending.append(parent_id)
-        runtime_nodes = [
-            node_id for node_id in app.state.dag._order
-            if node_id in runtime_node_set
-        ]
-        if runtime_nodes:
-            try:
-                app.state.startup_run = app.state.graph_runner.start(
-                    ResolveMode(mode_str),
-                    node_ids=runtime_nodes,
-                    pattern="startup-runtime",
-                )
-            except Exception as e:
-                logger.warning(
-                    "startup runtime reconciliation failed: %s", e
-                )
+        app.state.resolve_engine.recover()
 
         def _refresh_hardware() -> None:
             hardware_nodes = [
@@ -458,22 +376,10 @@ def create_app() -> FastAPI:
             ]
             if not hardware_nodes:
                 return
-            for run_id in app.state.store.list_incomplete_graph_runs():
-                running_nodes = {
-                    str(row["node_id"])
-                    for row in app.state.store.get_graph_run_nodes(run_id)
-                }
-                if any(
-                    node_id == "hardware"
-                    or node_id.startswith("hardware/")
-                    for node_id in running_nodes
-                ):
-                    return
-            app.state.graph_runner.start(
-                ResolveMode(app.state.default_mode),
-                node_ids=hardware_nodes,
-                pattern="hardware-refresh",
-            )
+            try:
+                app.state.resolve_engine.start()
+            except ResolveAlreadyActive:
+                return
 
         app.state.hardware_monitor = HardwareMonitor(
             lambda: event_loop.call_soon_threadsafe(_refresh_hardware),
@@ -502,9 +408,6 @@ def create_app() -> FastAPI:
         advertiser = getattr(app.state, "advertiser", None)
         if advertiser is not None:
             await asyncio.to_thread(advertiser.stop)
-        jobs = getattr(app.state, "jobs", None)
-        if jobs is not None:
-            jobs.stop()
         runner = getattr(app.state, "xds", None)
         if runner is not None:
             await runner.stop()

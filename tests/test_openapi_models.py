@@ -17,6 +17,8 @@ class OpenAPIGraphModelTests(unittest.TestCase):
         node_items = self.components["GraphResponse"]["properties"]["nodes"][
             "items"
         ]
+        if "$ref" in node_items:
+            node_items = self.components[node_items["$ref"].rsplit("/", 1)[-1]]
         self.assertEqual(
             set(node_items["discriminator"]["mapping"]),
             {node_class.__name__ for node_class in NODE_REGISTRY.values()},
@@ -25,6 +27,10 @@ class OpenAPIGraphModelTests(unittest.TestCase):
     def test_create_union_covers_every_registered_short_type(self):
         request = self.schema["paths"]["/api/graph/nodes"]["post"]
         body = request["requestBody"]["content"]["application/json"]["schema"]
+        if "$ref" in body:
+            body = self.components[body["$ref"].rsplit("/", 1)[-1]]
+        if "$ref" in body:
+            body = self.components[body["$ref"].rsplit("/", 1)[-1]]
         self.assertEqual(
             set(body["discriminator"]["mapping"]),
             set(NODE_REGISTRY),
@@ -64,8 +70,6 @@ class OpenAPIGraphModelTests(unittest.TestCase):
     def test_webui_metadata_endpoints_have_explicit_response_models(self):
         expected = {
             "/api/health": "AgentHealthResponse",
-            "/api/node-types": "NodeTypesResponse",
-            "/api/node-types/{type_name}": "NodeTypeSchema",
             "/api/meta": "AgentMetaResponse",
         }
         for path, model in expected.items():
@@ -73,29 +77,40 @@ class OpenAPIGraphModelTests(unittest.TestCase):
             schema = response["content"]["application/json"]["schema"]
             self.assertEqual(schema["$ref"], f"#/components/schemas/{model}")
 
-    def test_public_graph_operations_do_not_expose_parallel_runs_api(self):
+    def test_public_graph_exposes_one_current_resolve(self):
+        paths = self.schema["paths"]
         self.assertFalse(any(
-            path.startswith("/api/runs") for path in self.schema["paths"]
+            path.startswith((
+                "/api/runs",
+                "/api/jobs",
+                "/api/promises",
+                "/api/events",
+                "/api/graph/operations",
+            ))
+            for path in paths
         ))
-        self.assertIn(
-            "/api/graph/operations/{operation_id}",
-            self.schema["paths"],
-        )
-        resolve = self.schema["paths"]["/api/graph/resolve"]["post"]
-        resolve_schema = resolve["responses"]["200"]["content"][
-            "application/json"
-        ]["schema"]
-        self.assertEqual(
-            resolve_schema["$ref"],
-            "#/components/schemas/ResolveResponse",
-        )
-        remove = self.schema["paths"]["/api/graph/{pattern}"]["delete"]
+        for method, path in (
+            ("post", "/api/graph/resolve"),
+            ("get", "/api/graph/resolve"),
+            ("post", "/api/graph/resolve/cancel"),
+            ("post", "/api/graph/resolve/pause"),
+            ("post", "/api/graph/resolve/resume"),
+        ):
+            success = "202" if method == "post" and path == "/api/graph/resolve" else "200"
+            schema = paths[path][method]["responses"][success]["content"][
+                "application/json"
+            ]["schema"]
+            self.assertEqual(
+                schema["$ref"],
+                "#/components/schemas/ResolveResponse",
+            )
+        remove = paths["/api/graph/nodes/{node_id}"]["delete"]
         remove_schema = remove["responses"]["200"]["content"][
             "application/json"
         ]["schema"]
         self.assertEqual(
             remove_schema["$ref"],
-            "#/components/schemas/RemoveNodesResponse",
+            "#/components/schemas/DeleteNodesResponse",
         )
 
 

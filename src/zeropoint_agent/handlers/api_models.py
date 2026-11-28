@@ -6,8 +6,9 @@ from datetime import datetime
 from typing import Dict, List, Literal, Optional
 
 from pydantic import BaseModel
+from typing_extensions import TypeAliasType
 
-from zeropoint_agent.inode import NodeStatus, ResolveMode
+from zeropoint_agent.inode import NodeStatus
 from zeropoint_agent.json_types import JsonValue
 
 
@@ -16,10 +17,28 @@ class AgentGraphSummary(BaseModel):
     statuses: Dict[NodeStatus, int]
 
 
+ApiErrorCode = TypeAliasType(
+    "ApiErrorCode",
+    Literal[
+        "invalid_request",
+        "forbidden",
+        "not_found",
+        "conflict",
+        "validation_error",
+        "internal_error",
+    ],
+)
+
+
+class ApiError(BaseModel):
+    code: ApiErrorCode
+    message: str
+    details: Optional[JsonValue] = None
+
+
 class AgentHealthResponse(BaseModel):
     status: Literal["ok"]
     timestamp: datetime
-    mode: ResolveMode
     graph: AgentGraphSummary
 
 
@@ -63,11 +82,8 @@ class AgentPlatform(BaseModel):
 
 class AgentCapabilities(BaseModel):
     graph: bool
-    graph_runs: bool
-    promises: bool
-    jobs: bool
+    resolve: bool
     pause_resume: bool
-    remove_runs: bool
     hardware_inventory: bool
     docker: bool
     terraform: bool

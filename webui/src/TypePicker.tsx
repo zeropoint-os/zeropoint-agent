@@ -5,7 +5,7 @@
  * — module is just another row.
  */
 import { useEffect } from 'preact/hooks';
-import type { NodeTypeSchema } from './api';
+import type { NodeTypeSchema } from './nodeSchemas';
 
 interface Props {
     parentId: string;

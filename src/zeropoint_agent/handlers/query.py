@@ -6,7 +6,7 @@ from urllib.parse import unquote
 from fastapi import APIRouter, Request
 
 from zeropoint_agent.query import query_dag, _get_all_descendants
-from zeropoint_agent.handlers import node_to_dict
+from zeropoint_agent.handlers import node_relationships, node_to_dict
 from zeropoint_agent.handlers.graph_models import (
     GraphHealthResponse,
     GraphQueryResponse,
@@ -35,7 +35,11 @@ async def query_graph(pattern: str, request: Request,
     pattern = unquote(pattern)
     dag = request.app.state.dag
     matched_ids = query_dag(dag, pattern, status=status, node_type=type)
-    nodes = [node_to_dict(nid, dag.get(nid), dag) for nid in matched_ids]
+    relationships = node_relationships(dag)
+    nodes = [
+        node_to_dict(nid, dag.get(nid), dag, relationships)
+        for nid in matched_ids
+    ]
 
     summary = {}
     for n in nodes:

@@ -6,11 +6,9 @@ from datetime import datetime
 from enum import Enum
 from typing import Annotated, Any, Dict, List, Literal, Optional, TypedDict, Union
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, Field
 
-from zeropoint_agent.inode import ResolveMode
 from zeropoint_agent.json_types import JsonValue
-from zeropoint_agent.promise import PromiseStatus
 
 
 class UrlQrInteraction(TypedDict):
@@ -86,7 +84,8 @@ InteractionModel = Annotated[
 ]
 
 
-class OperationInternalStatus(str, Enum):
+class ResolveStatus(str, Enum):
+    QUEUED = "queued"
     RUNNING = "running"
     WAITING = "waiting"
     PAUSE_REQUESTED = "pause_requested"
@@ -95,100 +94,55 @@ class OperationInternalStatus(str, Enum):
     SUCCEEDED = "succeeded"
     FAILED = "failed"
     CANCELLED = "cancelled"
-    SUPERSEDED = "superseded"
 
 
-OperationStatus = Union[
-    OperationInternalStatus,
-    Literal["requires_interaction"],
-]
-NodeOperationStatus = Literal[
-    "pending",
-    "ready",
-    "waiting",
-    "running",
-    "success",
-    "success_skip",
-    "error",
-    "blocked",
-    "skipped",
-    "pending_reboot",
-    "cancelled",
-    "superseded",
-    "requires_interaction",
-]
-NodeOperationPhase = Literal["verify", "resolve", "remove"]
-PromiseResponseStatus = Union[PromiseStatus, Literal["requires_interaction"]]
-
-
-class PromiseResponse(BaseModel):
-    model_config = ConfigDict(extra="allow")
-
+class ResolveCommandResponse(BaseModel):
     id: str
-    status: PromiseResponseStatus
-    internal_status: Optional[PromiseStatus] = None
-    producer: Optional[str] = None
-    phase: Optional[str] = None
+    action: Literal["resolve", "remove"]
+    status: Literal[
+        "queued",
+        "blocked",
+        "running",
+        "succeeded",
+        "failed",
+        "cancelled",
+        "skipped",
+    ]
+    node_status: Optional[str] = None
     progress: float
-    controls: Dict[str, Optional[str]]
-    checkpoint: Optional[JsonValue] = None
-    interaction: Optional[InteractionModel] = None
+    result: Optional[JsonValue] = None
+    error: Optional[JsonValue] = None
 
 
-class NodeOperationResponse(BaseModel):
-    id: str
-    type: Optional[str] = None
-    phase: Optional[NodeOperationPhase] = None
-    status: NodeOperationStatus
-    internal_status: Optional[NodeOperationStatus] = None
-    promise_id: Optional[str] = None
-    promise: Optional[PromiseResponse] = None
-    interaction: Optional[InteractionModel] = None
-    verification: Optional[JsonValue] = None
-    output: Optional[JsonValue] = None
-    error: Optional[str] = None
+class GraphDiffResponse(BaseModel):
+    added: List[str]
+    updated: List[str]
+    removed: List[str]
+    unchanged: List[str]
 
 
-class OperationControls(BaseModel):
-    cancellation: Literal["operation"]
-    pause: Literal["scheduler-boundary"]
-    progress: Literal["node-counts"]
-    checkpoint: Literal["operation-ledger"]
-
-
-class OperationResponse(BaseModel):
+class ResolveResponse(BaseModel):
     ok: bool
     accepted: bool
-    operation_id: str
-    status: OperationStatus
-    internal_status: OperationInternalStatus
-    interaction_required: bool = False
-    mode: ResolveMode
-    pattern: Optional[str] = None
+    status: ResolveStatus
+    target_revision: int
+    desired_revision: int
+    applied_revision: int
     created_at: datetime
+    started_at: Optional[datetime] = None
     updated_at: datetime
     completed_at: Optional[datetime] = None
-    controls: OperationControls
-    summary: Dict[NodeOperationStatus, int]
+    diff: GraphDiffResponse
+    summary: Dict[str, int]
     needs_reboot: bool
-    reboot_nodes: List[str]
-    nodes: List[NodeOperationResponse]
+    nodes: List[ResolveCommandResponse]
+    error: Optional[JsonValue] = None
 
 
-class ResolveResponse(OperationResponse):
-    operation: Literal["resolve"]
-
-
-class RemoveNodesResponse(OperationResponse):
-    operation: Literal["remove"]
-    targets: List[str]
+class DeleteNodesResponse(BaseModel):
+    ok: bool
+    deleted: List[str]
     cascaded: List[str]
-
-
-OperationResponseUnion = Annotated[
-    Union[ResolveResponse, RemoveNodesResponse],
-    Field(discriminator="operation"),
-]
 
 
 _ALLOWED_FIELDS = {

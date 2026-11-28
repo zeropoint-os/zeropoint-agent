@@ -6,7 +6,6 @@ from dataclasses import asdict, dataclass
 from typing import Dict, Optional
 
 from zeropoint_agent.inode import INode, NodeResult, ResolveMode, SystemdUnit
-from zeropoint_agent.jobs import JobContext, JobSpec
 from zeropoint_agent.nodes.hw import _ops
 from zeropoint_agent.nodes.hw._graph import field, own_output
 from zeropoint_agent.nodes.hw.partition import PartitionResult
@@ -74,24 +73,6 @@ class Format(INode[PartitionResult, FormatResult]):
         result.uuid = _ops.fs_uuid(device)
         return NodeResult.success(result)
 
-    def resolve_promise(self, input, mode, context):
-        if mode != ResolveMode.LIVE:
-            return super().resolve_promise(input, mode, context)
-        return context.jobs.submit(
-            context,
-            JobSpec(
-                kind="node.format",
-                arguments={
-                    "config": {
-                        "filesystem": self.filesystem,
-                        "label": self.label,
-                    },
-                    "input": asdict(input),
-                },
-                resources=[f"block:{input.stable_id}"],
-            ),
-        )
-
     def verify(self, mode: ResolveMode) -> NodeResult[FormatResult]:
         if mode == ResolveMode.MOCK:
             return NodeResult()
@@ -117,53 +98,3 @@ class Format(INode[PartitionResult, FormatResult]):
             description=f"Wipe filesystem on {device}",
             exec_start=f"wipefs -a {device}",
         ))
-
-    def remove_promise(self, input, mode, context):
-        if mode != ResolveMode.LIVE:
-            return super().remove_promise(input, mode, context)
-        device = self._device() or input.device_path
-        return context.jobs.submit(
-            context,
-            JobSpec(
-                kind="node.format.remove",
-                arguments={
-                    "device": device,
-                    "stable_id": input.stable_id,
-                },
-                resources=[f"block:{input.stable_id or device}"],
-            ),
-        )
-
-
-def execute_format_job(
-    context: JobContext,
-    arguments: Dict[str, object],
-) -> NodeResult[FormatResult]:
-    context.progress(0.1, {"phase": "probe"})
-    context.cancellation.raise_if_requested()
-    node = Format(**dict(arguments["config"]))
-    result = node.resolve(
-        PartitionResult(**dict(arguments["input"])),
-        ResolveMode.LIVE,
-    )
-    context.progress(1.0, {"phase": "complete"})
-    return result
-
-
-def execute_format_remove_job(
-    context: JobContext,
-    arguments: Dict[str, object],
-) -> NodeResult[FormatResult]:
-    device = str(arguments.get("device") or "")
-    stable_id = str(arguments.get("stable_id") or "")
-    device = device or _ops.device_for(stable_id) or ""
-    if not device or not _ops.fs_type(device):
-        return NodeResult.success()
-    context.progress(0.2, {"phase": "wipe"})
-    operation = _ops.wipe(device)
-    if not operation.ok:
-        return NodeResult.failed(
-            f"wipefs failed (exit {operation.returncode}): {operation.stderr}"
-        )
-    context.progress(1.0, {"phase": "complete"})
-    return NodeResult.success()

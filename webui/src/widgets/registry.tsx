@@ -21,7 +21,7 @@
  */
 
 import type { ComponentType } from 'preact';
-import type { FieldSchema } from '../api';
+import type { FieldSchema } from '../nodeSchemas';
 
 export interface WidgetProps {
     value: any;

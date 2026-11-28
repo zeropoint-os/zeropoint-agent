@@ -18,7 +18,9 @@
  */
 
 import { useState } from 'preact/hooks';
-import type { NodeTypeSchema } from './api';
+import { createNode } from '@zeropoint/api-client';
+import type { NodeCreateRequest } from '@zeropoint/api-client';
+import type { NodeTypeSchema } from './nodeSchemas';
 import { PropertyInspector } from './PropertyInspector';
 
 interface Props {
@@ -75,11 +77,7 @@ export function NewNodePage({ parentId, schema, onCancel, onCreated }: Props) {
         if (err) { setError(err); return; }
         setBusy(true); setError(null);
         try {
-            if (schema.kind === 'node') {
-                await createNode(parentId, schema, values, onCreated);
-            } else {
-                await createOperation(parentId, schema, values, onCreated);
-            }
+            await createGraphNode(parentId, schema, values, onCreated);
         } catch (e: any) {
             setError(e.message || String(e));
         } finally {
@@ -134,7 +132,7 @@ export function NewNodePage({ parentId, schema, onCancel, onCreated }: Props) {
 }
 
 /** POST /api/graph/nodes with the form wrapped into a NodeSpec. */
-async function createNode(
+async function createGraphNode(
     parentId: string,
     schema: NodeTypeSchema,
     values: Record<string, any>,
@@ -150,40 +148,7 @@ async function createNode(
         parents: parentId ? [parentId] : [],
         perms,
     };
-    const r = await fetch('/api/graph/nodes', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-    });
-    if (!r.ok) {
-        const detail = await r.json().catch(() => ({}));
-        throw new Error(detail.detail || `HTTP ${r.status}`);
-    }
+    const result = await createNode({ body: body as NodeCreateRequest });
+    if (result.error) throw new Error(result.error.message);
     onCreated(newId);
-}
-
-/** POST schema.endpoint with the form body verbatim. */
-async function createOperation(
-    parentId: string,
-    schema: NodeTypeSchema,
-    values: Record<string, any>,
-    onCreated: (id: string | null) => void,
-) {
-    // Default parent_namespace from the route if the form didn't set it.
-    const body: Record<string, any> = { ...values };
-    if (parentId && !body.parent_namespace) {
-        body.parent_namespace = parentId;
-    }
-    const r = await fetch(schema.endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-    });
-    if (!r.ok) {
-        const detail = await r.json().catch(() => ({}));
-        throw new Error(detail.detail || `HTTP ${r.status}`);
-    }
-    const result = await r.json();
-    // Modules: navigate to the created namespace if present.
-    onCreated(result.namespace_id ?? result.node_id ?? null);
 }

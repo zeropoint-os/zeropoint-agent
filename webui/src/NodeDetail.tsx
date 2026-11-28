@@ -1,54 +1,16 @@
 import { useState, useEffect } from 'preact/hooks';
-import type { DagNode, DagEdge, NodeTypeSchema } from './api';
-import { updateNode, deleteNode, resolveNode, linkVar, unlinkVar, exposeService, unexposeService } from './api';
-import { Tile } from './Tile';
+import {
+    deleteNodes,
+    getMetadata,
+    startResolve,
+    updateNode,
+} from '@zeropoint/api-client';
+import type { NodeUpdateRequest } from '@zeropoint/api-client';
+import type { DagNode, DagEdge } from './types';
+import type { NodeTypeSchema } from './nodeSchemas';
 import { PropertyInspector } from './PropertyInspector';
 import { TypePicker } from './TypePicker';
 import { VarPicker } from './VarPicker';
-
-// Hardcoded tag display order for categorized children views.
-// Untagged children fall through to the trailing "other" bucket.
-// See zeropoint-agent/tags-model.
-const TAG_DISPLAY_ORDER: Array<{ tag: string; label: string }> = [
-    { tag: 'input',     label: 'inputs' },
-    { tag: 'output',    label: 'outputs' },
-    { tag: 'service',   label: 'services' },
-    { tag: 'exposure',  label: 'exposures' },
-    { tag: 'terraform', label: 'terraform' },
-    { tag: 'system',    label: 'system' },
-];
-
-interface ChildGroup { tag: string; label: string; children: DagNode[]; }
-
-function groupChildrenByTag(children: DagNode[]): ChildGroup[] {
-    // Bucket each child under its highest-priority tag in the display
-    // order; anything without a matching tag goes into "other". If all
-    // children share zero tags (e.g. a brand-new namespace) we keep a
-    // single anonymous group so the page renders one flat grid.
-    const buckets = new Map<string, DagNode[]>();
-    for (const c of children) {
-        const tags = c.tags || [];
-        let bucket = 'other';
-        for (const { tag } of TAG_DISPLAY_ORDER) {
-            if (tags.includes(tag)) { bucket = tag; break; }
-        }
-        const list = buckets.get(bucket) || [];
-        list.push(c);
-        buckets.set(bucket, list);
-    }
-    const groups: ChildGroup[] = [];
-    for (const { tag, label } of TAG_DISPLAY_ORDER) {
-        const kids = buckets.get(tag);
-        if (kids && kids.length > 0) groups.push({ tag, label, children: kids });
-    }
-    const others = buckets.get('other');
-    if (others && others.length > 0) {
-        // Only show a label for "other" if there are other groups already.
-        const label = groups.length > 0 ? 'other' : '';
-        groups.push({ tag: 'other', label, children: others });
-    }
-    return groups;
-}
 
 interface Props {
     node: DagNode;
@@ -67,8 +29,10 @@ export function NodeDetail({
 }: Props) {
     const [machineName, setMachineName] = useState('');
     const nodeMap = new Map(allNodes.map(n => [n.id, n]));
-    const childrenOf = (id: string) => edges.filter(e => e.source === id).map(e => nodeMap.get(e.target)).filter(Boolean) as DagNode[];
-    const children = childrenOf(node.id);
+    const graphChildrenOf = (id: string) => edges
+        .filter(e => e.source === id)
+        .map(e => nodeMap.get(e.target))
+        .filter(Boolean) as DagNode[];
 
     const lastSlash = node.id.lastIndexOf('/');
     const leaf = lastSlash >= 0 ? node.id.slice(lastSlash + 1) : node.id;
@@ -96,9 +60,8 @@ export function NodeDetail({
     }, [node.id]);
 
     useEffect(() => {
-        fetch('/api/meta')
-            .then(response => response.ok ? response.json() : null)
-            .then(meta => setMachineName(String(meta?.name || '').replace(/\.local$/i, '')))
+        getMetadata()
+            .then(result => setMachineName(String(result.data?.name || '').replace(/\.local$/i, '')))
             .catch(() => setMachineName(''));
     }, []);
 
@@ -121,7 +84,7 @@ export function NodeDetail({
         const { perms: newPerms, ...newConfig } = draft;
         // Only send fields that actually changed, to keep the wire
         // payload small and avoid no-op resets.
-        const currentConfig = node.config || {};
+        const currentConfig = node.config as Record<string, unknown>;
         const changedConfig: Record<string, any> = {};
         for (const [k, v] of Object.entries(newConfig)) {
             if (JSON.stringify(currentConfig[k]) !== JSON.stringify(v)) {
@@ -138,9 +101,12 @@ export function NodeDetail({
             setEditing(false);
             return;
         }
-        const res = await updateNode(node.id, body);
+        const res = await updateNode({
+            path: { node_id: node.id },
+            body: { type: schema!.type, ...body } as NodeUpdateRequest,
+        });
         setBusy(null);
-        if (res.error) { setOpError(res.error); return; }
+        if (res.error) { setOpError(res.error.message); return; }
         setEditing(false);
         setDraft({});
         onChanged?.();
@@ -148,18 +114,18 @@ export function NodeDetail({
 
     const onResolve = async () => {
         setBusy('resolve'); setOpError(null);
-        const res = await resolveNode(node.id);
+        const res = await startResolve();
         setBusy(null);
-        if (res.error) { setOpError(res.error); return; }
+        if (res.error) { setOpError(res.error.message); return; }
         onChanged?.();
     };
 
     const onRemove = async () => {
         if (!window.confirm(`Remove ${node.id}? This cannot be undone.`)) return;
         setBusy('delete'); setOpError(null);
-        const res = await deleteNode(node.id);
+        const res = await deleteNodes({ path: { node_id: node.id } });
         setBusy(null);
-        if (res.error) { setOpError(res.error); return; }
+        if (res.error) { setOpError(res.error.message); return; }
         onChanged?.();
         // Navigate up to the parent if there is one.
         if (parentPath) onNavigate(parentPath);
@@ -185,58 +151,62 @@ export function NodeDetail({
     const onPickLinkTarget = async (targetId: string) => {
         setVarPickerOpen(false);
         setBusy('save'); setOpError(null);
-        const res = await linkVar(node.id, targetId);
+        const parents = node.parents.filter(parentId => {
+            const type = nodeMap.get(parentId)?.type ?? '';
+            return !['Var', 'NamespacedVar', 'OutputVar', 'DirectoryVar'].includes(type);
+        });
+        parents.push(targetId);
+        const res = await updateNode({
+            path: { node_id: node.id },
+            body: {
+                type: schema!.type,
+                config: { value: null },
+                parents,
+            } as NodeUpdateRequest,
+        });
         setBusy(null);
-        if (res.error) { setOpError(res.error); return; }
+        if (res.error) { setOpError(res.error.message); return; }
         setEditing(false);
         setDraft({});
         onChanged?.();
     };
     const onUnlinkSelf = async () => {
         setBusy('save'); setOpError(null);
-        const res = await unlinkVar(node.id);
+        const parents = node.parents.filter(parentId => {
+            const type = nodeMap.get(parentId)?.type ?? '';
+            return !['Var', 'NamespacedVar', 'OutputVar', 'DirectoryVar'].includes(type);
+        });
+        const res = await updateNode({
+            path: { node_id: node.id },
+            body: {
+                type: schema!.type,
+                config: { value: null },
+                parents,
+            } as NodeUpdateRequest,
+        });
         setBusy(null);
-        if (res.error) { setOpError(res.error); return; }
+        if (res.error) { setOpError(res.error.message); return; }
         setEditing(false);
         setDraft({});
         onChanged?.();
     };
 
-    // --- Expose / Unexpose / Open (Service + Exposure) ---------------
-    //
-    // A Service node represents a discovered {port, protocol} bundle
-    // from a module's terraform output. It's exposed if any Exposure
-    // node is a child of it. Exposure shows an Open link for http
-    // protocols.
-    const isService = node.type === 'Service';
-    const targetingExposures = allNodes.filter(n =>
-        n.type === 'Exposure' && n.parents.includes(node.id));
-    const isExposed = isService && targetingExposures.length > 0;
+    // Exposure nodes are ordinary graph children. HTTP exposures retain a
+    // direct Open action derived from their resolved output.
     const isExposure = node.type === 'Exposure';
     const exposureService = isExposure
         ? allNodes.find(candidate =>
             candidate.type === 'Service' && node.parents.includes(candidate.id))
         : undefined;
-    const exposureProtocol = node.output?.protocol || exposureService?.output?.protocol;
+    const exposureProtocol = (
+        node.output as Record<string, unknown> | null | undefined
+    )?.protocol || (
+        exposureService?.output as Record<string, unknown> | null | undefined
+    )?.protocol;
     const httpUrl = (isExposure && exposureProtocol === 'http'
                      && node.config?.name && machineName)
         ? `http://${node.config.name}-${machineName}.local/`
         : null;
-
-    const onExpose = async () => {
-        setBusy('save'); setOpError(null);
-        const res = await exposeService(node.id);
-        setBusy(null);
-        if (res.error) { setOpError(res.error); return; }
-        onChanged?.();
-    };
-    const onUnexpose = async () => {
-        setBusy('save'); setOpError(null);
-        const res = await unexposeService(node.id);
-        setBusy(null);
-        if (res.error) { setOpError(res.error); return; }
-        onChanged?.();
-    };
 
     // Exclusion set for the var picker: this node + all its descendants
     // (server would reject those anyway; client filtering is for UX).
@@ -245,7 +215,7 @@ export function NodeDetail({
         const queue = [id];
         while (queue.length > 0) {
             const cur = queue.shift()!;
-            for (const c of childrenOf(cur)) {
+            for (const c of graphChildrenOf(cur)) {
                 if (!out.has(c.id)) {
                     out.add(c.id);
                     queue.push(c.id);
@@ -287,43 +257,8 @@ export function NodeDetail({
                 onLink={() => setVarPickerOpen(true)}
                 onUnlink={onUnlinkSelf}
                 onNavigateTo={onNavigate}
+                onAddChild={canAddChildren ? () => setPickerOpen(true) : undefined}
             />
-
-            {(children.length > 0 || canAddChildren) && !editing && (
-                <div class="detail-section">
-                    <div class="detail-section-title">children</div>
-                    {groupChildrenByTag(children).map(group => (
-                        <div key={group.tag} class="children-group">
-                            {group.label && (
-                                <div class="children-group-label">{group.label}</div>
-                            )}
-                            <div class="tiles" style="padding: 0;">
-                                {group.children.map(c => (
-                                    <Tile
-                                        key={c.id}
-                                        node={c}
-                                        onClick={() => onNavigate(c.id)}
-                                        childCount={childrenOf(c.id).length}
-                                        parentPath={node.id}
-                                    />
-                                ))}
-                            </div>
-                        </div>
-                    ))}
-                    {canAddChildren && (
-                        <div class="tiles" style="padding: 0;">
-                            <button
-                                class="tile tile-add"
-                                onClick={() => setPickerOpen(true)}
-                                aria-label="add child"
-                            >
-                                <div class="tile-add-icon">+</div>
-                                <div class="tile-add-label">add</div>
-                            </button>
-                        </div>
-                    )}
-                </div>
-            )}
 
             <div class="actions">
                 {editing ? (
@@ -348,22 +283,6 @@ export function NodeDetail({
                             onClick={onResolve}
                             disabled={busy !== null}
                         >{busy === 'resolve' ? 'resolving…' : 'resolve'}</button>
-                        {isService && !isExposed && (
-                            <button
-                                class="btn"
-                                onClick={onExpose}
-                                disabled={busy !== null}
-                                title="expose this service via Envoy"
-                            >expose</button>
-                        )}
-                        {isService && isExposed && (
-                            <button
-                                class="btn"
-                                onClick={onUnexpose}
-                                disabled={busy !== null}
-                                title={`unexpose (removes ${targetingExposures.length} exposure${targetingExposures.length === 1 ? '' : 's'})`}
-                            >unexpose</button>
-                        )}
                         {httpUrl && (
                             <a
                                 class="btn"

@@ -38,25 +38,11 @@ async function seedVar(api: APIRequestContext, id: string, value: string) {
 async function deleteIfPresent(api: APIRequestContext, id: string) {
     // Test nodes may have been created with default perms (rw-) and
     // therefore not be deletable. Make them deletable first.
-    await api.put(`/api/graph/${id}`, { data: { perms: 'rwd' } });
-    const response = await api.delete(`/api/graph/${id}`);
+    await api.put(`/api/graph/nodes/${id}`, { data: { type: 'var', perms: 'rwd' } });
+    const response = await api.delete(`/api/graph/nodes/${id}`);
     if (response.status() === 404) return;
     if (!response.ok()) {
         throw new Error(`delete ${id} failed: ${response.status()} ${await response.text()}`);
-    }
-
-    let run = await response.json();
-    const terminal = new Set(['succeeded', 'failed', 'cancelled', 'superseded']);
-    while (!terminal.has(run.status)) {
-        await new Promise(resolve => setTimeout(resolve, 100));
-        const poll = await api.get(`/api/graph/operations/${run.operation_id}`);
-        if (!poll.ok()) {
-            throw new Error(`delete poll failed: ${poll.status()}`);
-        }
-        run = await poll.json();
-    }
-    if (run.status !== 'succeeded') {
-        throw new Error(`delete ended with ${run.status}`);
     }
 }
 
@@ -75,7 +61,8 @@ test('+add → fill form → save lands on the new node, inputs survive polling'
     await page.locator('.tile', { hasText: 'settings' }).first().click();
     await expect(page).toHaveURL(/#?\/settings/);
 
-    // Click +add tile, pick the Var type via data-type attribute.
+    // Expand the Children relationship, then click +add.
+    await page.locator('.disclosure', { hasText: 'children' }).click();
     await page.locator('.tile-add').click();
     await page.locator('.type-picker-row[data-type="var"]').click();
     await expect(page).toHaveURL(/_new\/settings\/var/);
@@ -130,12 +117,12 @@ test('edit Var → 🔗 link → pick target → unlink', async ({ page, request
     // Confirm the API actually persisted the link AND value is null.
     const after = await request.get('/api/graph/nodes/settings/source_var');
     const body = await after.json();
-    expect(body.parents).toContain('settings/target_var');
+    expect(body.links).toContain('settings/target_var');
     expect(body.config.value).toBeNull();
 
     // Now unlink via the API to test the inverse (UI path tested above).
-    const un = await request.put('/api/links/settings/source_var', {
-        data: { target: null },
+    const un = await request.put('/api/graph/nodes/settings/source_var', {
+        data: { type: 'var', config: { value: null }, parents: ['settings'] },
     });
     expect(un.ok()).toBeTruthy();
 });
@@ -167,6 +154,6 @@ test('linking clears the draft so Save cannot re-apply the literal', async ({ pa
 
     // Verify the persisted state is correct: linked, no literal.
     const body = await (await request.get('/api/graph/nodes/settings/source_var')).json();
-    expect(body.parents).toContain('settings/target_var');
+    expect(body.links).toContain('settings/target_var');
     expect(body.config.value).toBeNull();
 });

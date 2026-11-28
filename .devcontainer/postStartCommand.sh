@@ -24,9 +24,8 @@ if ! docker info >/dev/null 2>&1; then
     exit 1
 fi
 
-bash "$WORKSPACE_ROOT/scripts/ensure-defaults.sh"
-result="$(zeropoint-agent dag resolve --mode "${ZEROPOINT_MODE:-mock}")"
-echo "$result"
-python -c 'import json,sys; result=json.load(sys.stdin); raise SystemExit(0 if result.get("status") == "succeeded" else 1)' <<<"$result"
+if [ ! -f "$ZEROPOINT_ROOT_PATH/data/state.db" ]; then
+    python "$WORKSPACE_ROOT/scripts/defaults.py"
+fi
 
-echo "ZeroPoint development state is seeded and reconciled."
+echo "ZeroPoint development state is ready."

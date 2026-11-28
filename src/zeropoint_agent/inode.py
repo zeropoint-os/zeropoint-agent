@@ -6,11 +6,8 @@ Edges are type-checked bindings: parent.O must match child.I.
 dag.add() is the compiler — validates types at construction time.
 dag.resolve() is the runtime — propagates values through the graph.
 
-Node resolution is exposed uniformly as Promise[NodeResult[O]]. Existing
-synchronous nodes still implement resolve() and are wrapped as immediately
-resolved Promises; long-running nodes override resolve_promise() and submit a
-durable Job. NodeResult bundles output, status, deferred systemd work and any
-domain error.
+Node execution returns NodeResult[O]. The durable Resolve command DAG owns
+ordering, persistence, pause/cancel boundaries, and recovery.
 """
 
 from abc import ABC, abstractmethod
@@ -301,34 +298,6 @@ class INode(ABC, Generic[I, O]):
         """
         ...
 
-    def resolve_promise(self, input: I, mode: ResolveMode, context):
-        """Return this node's result through the uniform Promise contract.
-
-        Existing synchronous nodes keep implementing ``resolve`` and are
-        wrapped as already-resolved Promises. Long-running nodes override this
-        hook and submit a durable Job through ``context.jobs``.
-        """
-        from zeropoint_agent.promise import Promise
-
-        result = self.resolve(input, mode)
-        if isinstance(result, Promise):
-            return result
-        return Promise.resolved(result)
-
-    def verify_promise(self, input: I, mode: ResolveMode, context):
-        """Return verification through the uniform Promise contract.
-
-        Existing nodes remain synchronous until they opt into durable verify
-        Jobs. Parent inputs are available here even though legacy verify()
-        cannot accept them.
-        """
-        from zeropoint_agent.promise import Promise
-
-        result = self.verify(mode)
-        if isinstance(result, Promise):
-            return result
-        return Promise.resolved(result)
-
     @abstractmethod
     def verify(self, mode: ResolveMode) -> NodeResult[O]:
         """
@@ -349,20 +318,6 @@ class INode(ABC, Generic[I, O]):
         May return PENDING_REBOOT with systemd units for deferred teardown.
         """
         ...
-
-    def remove_promise(self, input: I, mode: ResolveMode, context):
-        """Return removal through the same typed Promise contract.
-
-        Synchronous nodes are wrapped immediately. Nodes with durable teardown
-        override this hook and submit a Job while remaining in the graph until
-        the Promise resolves successfully.
-        """
-        from zeropoint_agent.promise import Promise
-
-        result = self.remove(mode)
-        if isinstance(result, Promise):
-            return result
-        return Promise.resolved(result)
 
     def on_config_changed(self, old_config: dict, new_config: dict,
                           mode: ResolveMode) -> None:

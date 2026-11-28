@@ -22,25 +22,18 @@
             "detail": "Generate OpenAPI JSON/YAML and the TypeScript API client"
         },
         {
-            "label": "ensure-defaults-live",
+            "label": "seed-defaults-if-missing",
             "type": "shell",
-            "command": "ZEROPOINT_ROOT_PATH=${workspaceFolder} ZEROPOINT_MODE=live ZP_MODULE_STORAGE=${workspaceFolder}/data/modules bash ${workspaceFolder}/scripts/ensure-defaults.sh",
+            "command": "test -f ${workspaceFolder}/data/state.db || ZEROPOINT_ROOT_PATH=${workspaceFolder} ZP_MODULE_STORAGE=${workspaceFolder}/data/modules python ${workspaceFolder}/scripts/defaults.py",
             "problemMatcher": [],
-            "detail": "Seed an empty SQLite graph through the live CLI/API path"
-        },
-        {
-            "label": "ensure-defaults-mock",
-            "type": "shell",
-            "command": "ZEROPOINT_ROOT_PATH=${workspaceFolder} ZEROPOINT_MODE=mock ZP_MODULE_STORAGE=${workspaceFolder}/data/modules bash ${workspaceFolder}/scripts/ensure-defaults.sh",
-            "problemMatcher": [],
-            "detail": "Seed an empty SQLite graph through the mock CLI/API path"
+            "detail": "Seed the canonical graph only when SQLite state does not exist"
         },
         {
             "label": "prepare-agent-live",
             "dependsOrder": "sequence",
             "dependsOn": [
                 "build-webui",
-                "ensure-defaults-live"
+                "seed-defaults-if-missing"
             ],
             "problemMatcher": []
         },
@@ -66,10 +59,10 @@
             }
         },
         {
-            "label": "Reseed defaults",
+            "label": "Seed defaults",
             "type": "shell",
-            "command": "bash ${workspaceFolder}/scripts/defaults.sh",
-            "detail": "Idempotently add the canonical graph without wiping state. In live mode this may reconcile Docker, Envoy and Terraform resources.",
+            "command": "python ${workspaceFolder}/scripts/defaults.py",
+            "detail": "Delete SQLite state and populate the canonical initial graph without resolving it.",
             "problemMatcher": []
         },
         {

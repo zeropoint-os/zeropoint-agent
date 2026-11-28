@@ -316,9 +316,8 @@ html, body, #root {
 .tile-name {
     font-size: 14px;
     font-weight: 600;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
+    white-space: normal;
 }
 
 .tile-value {
@@ -326,6 +325,7 @@ html, body, #root {
     font-weight: 300;
     color: var(--fg-muted);
     line-height: 1.4;
+    overflow-wrap: anywhere;
 }
 
 /* --- Add tile (last cell in a writable namespace's children grid) --- */

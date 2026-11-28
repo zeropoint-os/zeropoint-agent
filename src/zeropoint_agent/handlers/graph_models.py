@@ -6,8 +6,9 @@ import dataclasses
 import types
 import typing
 from typing import Annotated, Any, Dict, List, Literal, Optional, TypeVar, Union
+from typing_extensions import TypeAliasType
 
-from pydantic import BaseModel, ConfigDict, Field, create_model
+from pydantic import BaseModel, ConfigDict, Field, RootModel, create_model
 
 from zeropoint_agent.handlers import NODE_REGISTRY
 from zeropoint_agent.inode import INode, NodeStatus
@@ -24,6 +25,10 @@ class GraphNodeBase(BaseModel):
     status: NodeStatus
     config: Any
     parents: List[str]
+    inputs: List[str]
+    outputs: List[str]
+    children: List[str]
+    links: List[str]
     error: Optional[str]
     path: Optional[str]
     perms: str
@@ -51,9 +56,13 @@ class CreateNodeResponse(BaseModel):
     node_id: str
 
 
-class UpdateNodeRequest(BaseModel):
-    config: Optional[Dict[str, JsonValue]] = None
+class NodeUpdateBase(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    type: str
+    config: Any = None
     perms: Optional[str] = None
+    parents: Optional[List[str]] = None
 
 
 class UpdateNodeResponse(BaseModel):
@@ -69,6 +78,9 @@ class GraphEdge(BaseModel):
 
 class GraphResponse(BaseModel):
     ok: Literal[True]
+    revision: int
+    applied_revision: int
+    dirty: bool
     nodes: List[Any]
     edges: List[GraphEdge]
 
@@ -207,9 +219,40 @@ def _config_model(
     return model
 
 
-def _build_node_models() -> tuple[Any, Any]:
+def _update_config_model(node_class: type) -> type[BaseModel]:
+    if not dataclasses.is_dataclass(node_class):
+        return create_model(
+            f"{node_class.__name__}UpdateConfig",
+            __module__=__name__,
+        )
+    bindings, _ = _type_bindings_and_output(node_class)
+    try:
+        hints = typing.get_type_hints(node_class)
+    except Exception:
+        hints = {}
+    fields: Dict[str, tuple[Any, Any]] = {}
+    for field in dataclasses.fields(node_class):
+        if field.metadata.get("readonly"):
+            continue
+        annotation = _substitute_typevars(
+            hints.get(field.name, field.type),
+            bindings,
+        )
+        fields[field.name] = (Optional[annotation], None)
+    model = create_model(
+        f"{node_class.__name__}UpdateConfig",
+        __module__=__name__,
+        __config__=ConfigDict(extra="forbid"),
+        **fields,
+    )
+    globals()[model.__name__] = model
+    return model
+
+
+def _build_node_models() -> tuple[Any, Any, Any]:
     resource_models: List[type[BaseModel]] = []
     create_models: List[type[BaseModel]] = []
+    update_models: List[type[BaseModel]] = []
 
     for short_name, node_class in NODE_REGISTRY.items():
         resource_config_model = _config_model(
@@ -220,6 +263,7 @@ def _build_node_models() -> tuple[Any, Any]:
             node_class,
             for_create=True,
         )
+        update_config_model = _update_config_model(node_class)
         _, output_type = _type_bindings_and_output(node_class)
 
         resource_model = create_model(
@@ -243,18 +287,40 @@ def _build_node_models() -> tuple[Any, Any]:
         globals()[create_model_type.__name__] = create_model_type
         create_models.append(create_model_type)
 
-    graph_node_resource = Annotated[
-        Union[tuple(resource_models)],
-        Field(discriminator="type"),
-    ]
-    node_create_request = Annotated[
-        Union[tuple(create_models)],
-        Field(discriminator="type"),
-    ]
-    return graph_node_resource, node_create_request
+        update_model_type = create_model(
+            f"{node_class.__name__}UpdateRequest",
+            __module__=__name__,
+            __base__=NodeUpdateBase,
+            type=(Literal[short_name], ...),
+            config=(Optional[update_config_model], None),
+        )
+        globals()[update_model_type.__name__] = update_model_type
+        update_models.append(update_model_type)
+
+    graph_node_resource = TypeAliasType(
+        "GraphNodeResource",
+        Annotated[Union[tuple(resource_models)], Field(discriminator="type")],
+    )
+    node_create_union = TypeAliasType(
+        "_NodeCreateUnion",
+        Annotated[Union[tuple(create_models)], Field(discriminator="type")],
+    )
+    node_update_union = TypeAliasType(
+        "_NodeUpdateUnion",
+        Annotated[Union[tuple(update_models)], Field(discriminator="type")],
+    )
+    return graph_node_resource, node_create_union, node_update_union
 
 
-GraphNodeResource, NodeCreateRequest = _build_node_models()
+GraphNodeResource, _NodeCreateUnion, _NodeUpdateUnion = _build_node_models()
+
+
+class NodeCreateRequest(RootModel[_NodeCreateUnion]):
+    pass
+
+
+class NodeUpdateRequest(RootModel[_NodeUpdateUnion]):
+    pass
 
 GraphResponse.model_fields["nodes"].annotation = List[GraphNodeResource]
 GraphQueryResponse.model_fields["nodes"].annotation = List[GraphNodeResource]

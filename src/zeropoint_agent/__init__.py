@@ -2,8 +2,6 @@
 
 from .inode import INode, ResolveMode, NodeStatus, NodeResult, SystemdUnit
 from .dag import DAG
-from .promise import Promise, PromiseStatus, ResultEnvelope
-from .jobs import JobSpec, ResolveContext
 
 # Node types — re-exported from nodes package
 from .nodes import (
@@ -42,7 +40,6 @@ from .integrations.tailscale import (
 
 __all__ = [
     "INode", "ResolveMode", "NodeStatus", "NodeResult", "SystemdUnit", "DAG",
-    "Promise", "PromiseStatus", "ResultEnvelope", "JobSpec", "ResolveContext",
     "ShellScript", "ShellScriptResult",
     "SystemDocker", "SystemDockerResult",
     "DockerNetwork", "DockerNetworkResult",

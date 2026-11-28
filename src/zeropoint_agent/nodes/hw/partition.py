@@ -7,7 +7,6 @@ from typing import Dict, List, Optional
 
 from zeropoint_agent.hw_probe import HWProbe
 from zeropoint_agent.inode import INode, NodeResult, ResolveMode, SystemdUnit
-from zeropoint_agent.jobs import JobContext, JobSpec
 from zeropoint_agent.nodes._systemd import AGENT_BIN
 from zeropoint_agent.nodes.hw import _ops
 from zeropoint_agent.nodes.hw._graph import field as output_field, own_output
@@ -106,27 +105,6 @@ class Partition(INode[DiskResult, PartitionResult]):
             exec_start=f"{AGENT_BIN} verify-node {self.id or stable_id}",
         ))
 
-    def resolve_promise(self, input, mode, context):
-        if mode != ResolveMode.LIVE:
-            return super().resolve_promise(input, mode, context)
-        return context.jobs.submit(
-            context,
-            JobSpec(
-                kind="node.partition",
-                arguments={
-                    "config": {
-                        "number": self.number,
-                        "size_mb": self.size_mb,
-                        "type": self.type,
-                        "label": self.label,
-                        "stable_id": self.stable_id,
-                    },
-                    "input": asdict(input),
-                },
-                resources=[f"disk:{input.stable_id}"],
-            ),
-        )
-
     def verify(self, mode: ResolveMode) -> NodeResult[PartitionResult]:
         if mode == ResolveMode.MOCK:
             return NodeResult()
@@ -159,65 +137,3 @@ class Partition(INode[DiskResult, PartitionResult]):
             description=f"Wipe partition {self.number}",
             exec_start=f"wipefs -a {device}",
         ))
-
-    def remove_promise(self, input, mode, context):
-        if mode != ResolveMode.LIVE:
-            return super().remove_promise(input, mode, context)
-        return context.jobs.submit(
-            context,
-            JobSpec(
-                kind="node.partition.remove",
-                arguments={
-                    "config": {
-                        "number": self.number,
-                        "size_mb": self.size_mb,
-                        "type": self.type,
-                        "label": self.label,
-                        "stable_id": self.stable_id,
-                    },
-                    "input": asdict(input),
-                },
-                resources=[f"disk:{input.stable_id}"],
-            ),
-        )
-
-
-def execute_partition_job(
-    context: JobContext,
-    arguments: Dict[str, object],
-) -> NodeResult[PartitionResult]:
-    context.progress(0.1, {"phase": "probe"})
-    context.cancellation.raise_if_requested()
-    node = Partition(**dict(arguments["config"]))
-    result = node.resolve(
-        DiskResult(**dict(arguments["input"])),
-        ResolveMode.LIVE,
-    )
-    context.progress(1.0, {"phase": "complete"})
-    return result
-
-
-def execute_partition_remove_job(
-    context: JobContext,
-    arguments: Dict[str, object],
-) -> NodeResult[PartitionResult]:
-    node = Partition(**dict(arguments["config"]))
-    parent = DiskResult(**dict(arguments["input"]))
-    stable_id = node.stable_id or f"{parent.stable_id}-part{node.number}"
-    if not _ops.device_for(stable_id):
-        return NodeResult.success()
-    disk_device = parent.device_path or _ops.device_for(parent.stable_id)
-    if not disk_device:
-        return NodeResult.failed(f"parent disk not found: {parent.stable_id}")
-    context.progress(0.2, {"phase": "delete_partition"})
-    operation = _ops.delete_partition(disk_device, node.number)
-    if not operation.ok:
-        return NodeResult.failed(
-            f"sfdisk delete failed (exit {operation.returncode}): "
-            f"{operation.stderr}"
-        )
-    _ops.settle()
-    context.progress(1.0, {"phase": "complete"})
-    if _ops.device_for(stable_id):
-        return NodeResult.pending_reboot()
-    return NodeResult.success()

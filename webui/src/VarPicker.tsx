@@ -16,7 +16,7 @@
  */
 
 import { useEffect, useMemo, useState } from 'preact/hooks';
-import type { DagNode } from './api';
+import type { DagNode } from './types';
 
 const VAR_TYPES = new Set(['Var', 'NamespacedVar', 'OutputVar', 'DirectoryVar']);
 

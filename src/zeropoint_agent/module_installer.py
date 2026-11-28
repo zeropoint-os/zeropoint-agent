@@ -13,7 +13,7 @@ Layout produced under `modules/<module_id>`:
     ├── <each terraform output>                  OutputVar      reads parent.outputs[<name>]
     └── terraform                                Terraform
 
-Two DirectoryVars carry the agent's two filesystem promises about a module:
+Two DirectoryVars carry the agent's two filesystem guarantees about a module:
 
   - `zp_module_dir` — where the agent runs terraform (cloned source +
     .terraform/ + state). The user MAY edit this; on edit the directory

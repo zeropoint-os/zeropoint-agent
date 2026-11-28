@@ -6,7 +6,7 @@ from dataclasses import asdict
 
 from fastapi import APIRouter, Request, HTTPException
 
-from zeropoint_agent.handlers import NODE_REGISTRY, node_to_dict
+from zeropoint_agent.handlers import NODE_REGISTRY, node_relationships, node_to_dict
 from zeropoint_agent.handlers.graph_models import (
     CreateNodeResponse,
     GraphNodeResource,
@@ -75,17 +75,13 @@ async def add_node(spec: NodeCreateRequest, request: Request):
     """
     from zeropoint_agent.dag import NodeExists
     from zeropoint_agent.graph_transaction import graph_transaction
+    spec = spec.root
     try:
         _validate_node_id(spec.id)
         dag = request.app.state.dag
         # Check w on every Namespace parent before mutating.
         from zeropoint_agent.nodes.config.namespace import Namespace
         for pid in spec.parents:
-            if dag._store and dag._store.is_removal_pending(pid):
-                raise HTTPException(
-                    status_code=409,
-                    detail=f"parent {pid!r} is pending removal",
-                )
             try:
                 parent_entry = dag.get(pid)
             except KeyError:
@@ -131,10 +127,19 @@ async def get_dag(request: Request):
     dag = request.app.state.dag
     nodes = []
     edges = []
+    with request.app.state.store.transaction():
+        revision, applied_revision = request.app.state.store.get_graph_revisions()
+        relationships = node_relationships(dag)
+        for nid, entry in dag.nodes.items():
+            nodes.append(node_to_dict(nid, entry, dag, relationships))
+            for parent_id in entry.parents:
+                edges.append({"source": parent_id, "target": nid})
 
-    for nid, entry in dag.nodes.items():
-        nodes.append(node_to_dict(nid, entry, dag))
-        for parent_id in entry.parents:
-            edges.append({"source": parent_id, "target": nid})
-
-    return {"ok": True, "nodes": nodes, "edges": edges}
+    return {
+        "ok": True,
+        "revision": revision,
+        "applied_revision": applied_revision,
+        "dirty": revision != applied_revision,
+        "nodes": nodes,
+        "edges": edges,
+    }

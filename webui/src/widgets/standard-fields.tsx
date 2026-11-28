@@ -21,7 +21,7 @@
  *     });
  */
 
-import type { DagNode } from '../api';
+import type { DagNode } from '../types';
 
 export interface StandardField {
     name: string;
@@ -48,6 +48,10 @@ export function listStandardFields(): ReadonlyArray<StandardField> {
 registerStandardField({ name: 'path',            type: 'path',   source: n => n.path });
 registerStandardField({ name: 'perms',           type: 'perms',  source: n => n.perms });
 registerStandardField({ name: 'effective_perms', type: 'perms',  source: n => n.effective_perms });
-registerStandardField({ name: 'parents',         type: 'list',   source: n => n.parents });
+registerStandardField({ name: 'inputs',          type: 'relations', source: n => n.inputs });
+registerStandardField({ name: 'outputs',         type: 'relations', source: n => n.outputs });
+registerStandardField({ name: 'parents',         type: 'relations', source: n => n.parents });
+registerStandardField({ name: 'children',        type: 'relations', source: n => n.children });
+registerStandardField({ name: 'links',           type: 'relations', source: n => n.links });
 registerStandardField({ name: 'error',           type: 'string', source: n => n.error });
 registerStandardField({ name: 'output',          type: 'any',    source: n => n.output });

@@ -64,11 +64,8 @@ def build_meta(
         },
         "capabilities": {
             "graph": True,
-            "graph_runs": True,
-            "promises": True,
-            "jobs": True,
+            "resolve": True,
             "pause_resume": True,
-            "remove_runs": True,
             "hardware_inventory": True,
             "docker": shutil.which("docker") is not None,
             "terraform": shutil.which("terraform") is not None,
