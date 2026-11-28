@@ -4,11 +4,22 @@
         {
             "label": "build-webui",
             "type": "npm",
-            "script": "build",
+            "script": "build:webui",
             "path": "webui",
+            "dependsOrder": "sequence",
+            "dependsOn": [
+                "generate-api-artifacts"
+            ],
             "group": "build",
             "problemMatcher": [],
             "detail": "Build the embedded graph WebUI"
+        },
+        {
+            "label": "generate-api-artifacts",
+            "type": "shell",
+            "command": "python ${workspaceFolder}/scripts/generate-api-artifacts.py",
+            "problemMatcher": [],
+            "detail": "Generate OpenAPI JSON/YAML and the TypeScript API client"
         },
         {
             "label": "ensure-defaults-live",

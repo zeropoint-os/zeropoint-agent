@@ -1,4 +1,4 @@
-# Dependencies and build output
+# Dependencies and generated build output
 /node_modules/
 /dist/
 

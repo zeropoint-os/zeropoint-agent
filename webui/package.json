@@ -1,6 +1,8 @@
 {
   "scripts": {
-    "build": "webpack --mode production --config webpack.config.js",
+    "generate:api": "python ../scripts/generate-api-artifacts.py",
+    "build:webui": "webpack --mode production --config webpack.config.js",
+    "build": "npm run generate:api && npm run build:webui",
     "dev": "webpack --mode development --config webpack.config.js --watch",
     "test": "npm run build && playwright test",
     "test:headed": "npm run build && playwright test --headed"
@@ -9,6 +11,7 @@
     "preact": "^10.25.0"
   },
   "devDependencies": {
+    "@hey-api/openapi-ts": "0.99.0",
     "@playwright/test": "^1.60.0",
     "@types/http-server": "^0.12.4",
     "copy-webpack-plugin": "^13.0.0",

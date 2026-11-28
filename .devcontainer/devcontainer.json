@@ -31,7 +31,7 @@
 			]
 		}
 	},
-	"postCreateCommand": "pip install -e . && cd webui && npm ci --no-audit --no-fund && npx playwright install --with-deps chromium",
+	"postCreateCommand": "pip install -e '.[api-generation]' && cd webui && npm ci --no-audit --no-fund && npm run generate:api && npx playwright install --with-deps chromium",
 	"postStartCommand": "bash .devcontainer/postStartCommand.sh",
 	"containerEnv": {
 		"ZP_MODULE_STORAGE": "${containerWorkspaceFolder}/modules",

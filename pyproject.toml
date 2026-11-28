@@ -23,6 +23,11 @@ dependencies = [
     "zeroconf>=0.131.0",
 ]
 
+[project.optional-dependencies]
+api-generation = [
+    "PyYAML>=6.0",
+]
+
 [project.scripts]
 zeropoint-agent = "zeropoint_agent.cli:cli"
 
