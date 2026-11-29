@@ -57,6 +57,7 @@ test.beforeEach(async ({ page, request }) => {
     await deleteIfPresent(request, 'settings/test_var');
     await deleteIfPresent(request, 'settings/source_var');
     await deleteIfPresent(request, 'settings/target_var');
+    await deleteIfPresent(request, 'settings/composition_var');
     await deleteIfPresent(
         request,
         'settings/creator_test_namespace',
@@ -72,6 +73,7 @@ test.beforeEach(async ({ page, request }) => {
 
 test('deep links and sibling pivots preserve canonical ownership hierarchy', async ({ page }) => {
     await page.goto('/#/system/docker');
+    await expect(page.locator('.pivot-tab').nth(1)).toHaveText('system');
 
     let pivots = await page.locator('.pivot-tab').allTextContents();
     expect(pivots.slice(0, 3)).toEqual(['home', 'system', 'docker']);
@@ -171,19 +173,82 @@ test('+add → fill form → save lands on the new node, inputs survive polling'
     // path, not the JSON-parsing ObjectWidget (TypeVar → "string" in the
     // schema introspector).
     const nameInput = page.locator('.widget-input').first();
-    const valueInput = page.locator('.widget-input').nth(1);
+    const valueInput = page.locator('.composition-editor');
     await nameInput.fill('test_var');
-    await valueInput.fill('hello playwright');
+    await valueInput.click();
+    await valueInput.pressSequentially('hello playwright');
 
     // Wait through one full poll cycle to catch the polling regression.
     await page.waitForTimeout(6000);
     await expect(nameInput).toHaveValue('test_var');
-    await expect(valueInput).toHaveValue('hello playwright');
+    await expect(valueInput).toHaveText('hello playwright');
 
     await page.getByRole('button', { name: /^save$/i }).click();
 
     // Should land on the new node.
     await expect(page).toHaveURL(/settings\/test_var/);
+});
+
+test('Add Var composes literal text with reference chips', async ({
+    page, request,
+}) => {
+    await page.goto('/#/_new/settings/var');
+    await page.locator('.widget-input').first().fill('composition_var');
+
+    const editor = page.locator('.composition-editor');
+    await editor.click();
+    await editor.pressSequentially('arch: ');
+    await expect(editor).toHaveText('arch: ');
+    await page.getByRole('button', { name: 'insert Var reference' }).click();
+    await page.locator('.type-picker-row', { hasText: 'settings/zp_arch' }).click();
+    const caret = await editor.evaluate(element => {
+        const chip = element.querySelector('.composition-chip');
+        const selection = window.getSelection();
+        return {
+            afterChip: selection?.anchorNode === chip?.nextSibling,
+            offset: selection?.anchorOffset,
+            trailingText: chip?.nextSibling?.textContent,
+        };
+    });
+    expect(caret).toEqual({
+        afterChip: true,
+        offset: 1,
+        trailingText: '\u200b',
+    });
+    await editor.press('Backspace');
+    await expect(editor.locator('.composition-chip')).toHaveCount(0);
+    await expect(editor).toHaveText('arch: ');
+
+    await editor.press('End');
+    await page.getByRole('button', { name: 'insert Var reference' }).click();
+    await page.locator('.type-picker-row', { hasText: 'settings/zp_arch' }).click();
+    const removeChip = page.getByRole('button', {
+        name: 'Remove reference zp_arch',
+    });
+    await expect(removeChip).toBeVisible();
+    await removeChip.click();
+    await expect(editor.locator('.composition-chip')).toHaveCount(0);
+    await expect(editor).toHaveText('arch: ');
+
+    await editor.press('End');
+    await page.getByRole('button', { name: 'insert Var reference' }).click();
+    await page.locator('.type-picker-row', { hasText: 'settings/zp_arch' }).click();
+    await editor.pressSequentially('!');
+    await page.getByRole('button', { name: /^save$/i }).click();
+
+    await expect(page).toHaveURL(/settings\/composition_var/);
+    const created = await (
+        await request.get('/api/graph/nodes/settings/composition_var')
+    ).json();
+    expect(created.config.value).toEqual({
+        kind: 'composition',
+        parts: [
+            { literal: 'arch: ' },
+            { ref: 'settings/zp_arch' },
+            { literal: '!' },
+        ],
+    });
+    expect(created.links).toContain('settings/zp_arch');
 });
 
 test('edit Var → 🔗 link → pick target → unlink', async ({ page, request }) => {
@@ -193,7 +258,10 @@ test('edit Var → 🔗 link → pick target → unlink', async ({ page, request
 
     // Navigate to the source Var.
     await page.goto('/#/settings/source_var');
-    await expect(page.locator('.detail-name')).toContainText('source_var');
+    await expect(page.locator('.detail-name')).toContainText(
+        'source_var',
+        { timeout: 10_000 },
+    );
 
     // Click edit. The link button should now appear next to the value input.
     await page.getByRole('button', { name: /^edit$/i }).click();

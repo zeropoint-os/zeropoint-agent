@@ -32,6 +32,8 @@ import './widgets/builtin';
 import { useState } from 'preact/hooks';
 import { LinkIcon, UnlinkIcon } from './icons';
 import { Tile } from './Tile';
+import { VarCompositionEditor } from './VarCompositionEditor';
+import { isValueComposition } from './composition';
 
 const VAR_TYPES = new Set(['Var', 'NamespacedVar', 'OutputVar', 'DirectoryVar']);
 
@@ -57,6 +59,7 @@ interface Props {
     /** Called when the user clicks a linked value to navigate to its target. */
     onNavigateTo?: (id: string) => void;
     onAddChild?: () => void;
+    compositionFields?: ReadonlySet<string>;
 }
 
 interface Row {
@@ -129,7 +132,8 @@ function editRows(
 
 export function PropertyInspector(props: Props) {
     const { node, schema, editable, values, onChange,
-            allNodes, onLink, onUnlink, onNavigateTo, onAddChild } = props;
+            allNodes, onLink, onUnlink, onNavigateTo, onAddChild,
+            compositionFields = new Set() } = props;
     let rows: Row[];
     if (editable) {
         if (!values || !onChange) {
@@ -183,6 +187,8 @@ export function PropertyInspector(props: Props) {
                         editable={editable}
                         linkCtx={linkCtx}
                         relationCtx={relationCtx}
+                        compositionFields={compositionFields}
+                        allNodes={allNodes || []}
                     />
                 </div>
             )}
@@ -304,11 +310,20 @@ function findVarParent(node: DagNode, allNodes: DagNode[]): string | null {
 }
 
 /** Renders a list of rows; used recursively by ObjectWidget too. */
-export function FieldList({ rows, editable, linkCtx, relationCtx }: {
+export function FieldList({
+    rows,
+    editable,
+    linkCtx,
+    relationCtx,
+    compositionFields,
+    allNodes,
+}: {
     rows: Row[];
     editable?: boolean;
     linkCtx?: LinkContext;
     relationCtx?: RelationshipContext;
+    compositionFields?: ReadonlySet<string>;
+    allNodes?: DagNode[];
 }) {
     return (
         <>
@@ -319,17 +334,28 @@ export function FieldList({ rows, editable, linkCtx, relationCtx }: {
                     editable={editable}
                     linkCtx={linkCtx}
                     relationCtx={relationCtx}
+                    compositionFields={compositionFields}
+                    allNodes={allNodes}
                 />
             ))}
         </>
     );
 }
 
-function Field({ row, editable, linkCtx, relationCtx }: {
+function Field({
+    row,
+    editable,
+    linkCtx,
+    relationCtx,
+    compositionFields = new Set(),
+    allNodes = [],
+}: {
     row: Row;
     editable?: boolean;
     linkCtx?: LinkContext;
     relationCtx?: RelationshipContext;
+    compositionFields?: ReadonlySet<string>;
+    allNodes?: DagNode[];
 }) {
     const isEditable = editable && !!row.onChange;
 
@@ -375,7 +401,17 @@ function Field({ row, editable, linkCtx, relationCtx }: {
                 )}
             </div>
             <div class="detail-field-value">
-                {isValueRow ? (
+                {(
+                    compositionFields.has(row.name)
+                    || isValueComposition(row.value)
+                ) ? (
+                    <VarCompositionEditor
+                        value={row.value}
+                        nodes={allNodes}
+                        readOnly={!isEditable}
+                        onChange={row.onChange}
+                    />
+                ) : isValueRow ? (
                     <ValueWithLinking
                         row={row}
                         isEditable={!!isEditable}

@@ -22,15 +22,20 @@ import { createNode } from '@zeropoint/api-client';
 import type { NodeCreateRequest } from '@zeropoint/api-client';
 import type { NodeTypeSchema } from './nodeSchemas';
 import { PropertyInspector } from './PropertyInspector';
+import type { DagNode } from './types';
+import { getCompositionFields } from './nodeTypes/registry';
 
 interface Props {
     parentId: string;
     schema: NodeTypeSchema;
     onCancel: () => void;
     onCreated: (newNodeId: string | null) => void;
+    allNodes?: DagNode[];
 }
 
-export function NewNodePage({ parentId, schema, onCancel, onCreated }: Props) {
+export function NewNodePage({
+    parentId, schema, onCancel, onCreated, allNodes = [],
+}: Props) {
     // Seed values from schema defaults so widgets render something sensible.
     const initial: Record<string, any> = {};
     for (const f of schema.fields) {
@@ -110,6 +115,8 @@ export function NewNodePage({ parentId, schema, onCancel, onCreated }: Props) {
                 editable
                 values={values}
                 onChange={onChange}
+                allNodes={allNodes}
+                compositionFields={getCompositionFields(schema.type)}
             />
 
             <div class="actions">

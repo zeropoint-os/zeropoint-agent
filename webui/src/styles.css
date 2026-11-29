@@ -140,6 +140,58 @@ html, body, #root {
     flex: 1;
     min-width: 0;
 }
+.composition-editor-row {
+    display: flex;
+    align-items: stretch;
+    gap: 8px;
+}
+.composition-editor {
+    min-height: 31px;
+    width: 100%;
+    padding: 5px 8px;
+    border: 1px solid var(--fg-dim);
+    background: var(--bg);
+    color: var(--fg);
+    line-height: 19px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+.composition-editor:focus {
+    outline: none;
+    border-color: var(--fg);
+}
+.composition-chip {
+    display: inline-flex;
+    align-items: center;
+    margin: 0 2px;
+    padding: 1px 6px;
+    border: 1px solid var(--accent);
+    color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+    border-radius: 999px;
+    font-size: 0.9em;
+    line-height: 1.4;
+    vertical-align: baseline;
+    white-space: nowrap;
+}
+.composition-chip-remove {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    margin-left: 5px;
+    padding: 0;
+    font: inherit;
+    font-weight: 600;
+    line-height: 1;
+    cursor: pointer;
+    opacity: 0.7;
+}
+.composition-chip-remove:hover,
+.composition-chip-remove:focus-visible {
+    opacity: 1;
+    outline: none;
+}
 .icon-btn {
     background: transparent;
     border: 1px solid var(--fg-dim);

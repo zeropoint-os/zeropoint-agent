@@ -255,6 +255,7 @@ export function App() {
                 {newRoute && <NewNodeRouteView
                     route={newRoute}
                     schemas={schemasByPickerName}
+                    allNodes={nodes}
                     onLoad={load}
                 />}
 
@@ -302,9 +303,10 @@ export function App() {
  * Without this — i.e. when NewNodePage was rendered through an inline
  * IIFE inside App's JSX — every poll appeared to reset the form's
  * inputs because the surrounding rendering context wasn't stable. */
-function NewNodeRouteView({ route, schemas, onLoad }: {
+function NewNodeRouteView({ route, schemas, allNodes, onLoad }: {
     route: { parent: string; type: string };
     schemas: Record<string, NodeTypeSchema>;
+    allNodes: DagNode[];
     onLoad: () => void;
 }) {
     const schema = schemas[route.type];
@@ -326,6 +328,7 @@ function NewNodeRouteView({ route, schemas, onLoad }: {
         <Creator
             parentId={route.parent}
             schema={schema}
+            allNodes={allNodes}
             onCancel={() => {
                 window.location.hash = route.parent ? `/${route.parent}` : '/';
             }}

@@ -6,6 +6,7 @@ export interface NodeCreatorProps {
     schema: NodeTypeSchema;
     onCancel: () => void;
     onCreated: (newNodeId: string | null) => void;
+    allNodes?: import('../types').DagNode[];
 }
 
 export type NodeCreator = FunctionComponent<NodeCreatorProps>;
@@ -17,6 +18,7 @@ type NodeTypeClass = (
 };
 
 const creators = new Map<string, NodeCreator>();
+const composedFields = new Map<string, ReadonlySet<string>>();
 
 export function creator(component: NodeCreator) {
     return function registerCreator<T extends NodeTypeClass>(
@@ -29,4 +31,17 @@ export function creator(component: NodeCreator) {
 
 export function getNodeCreator(type: string): NodeCreator | undefined {
     return creators.get(type);
+}
+
+export function compositionFields(...fields: string[]) {
+    return function registerCompositionFields<T extends NodeTypeClass>(
+        nodeType: T,
+        _context: ClassDecoratorContext<T>,
+    ): void {
+        composedFields.set(nodeType.type, new Set(fields));
+    };
+}
+
+export function getCompositionFields(type: string): ReadonlySet<string> {
+    return composedFields.get(type) ?? new Set();
 }

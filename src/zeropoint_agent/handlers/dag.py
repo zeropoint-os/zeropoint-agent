@@ -62,6 +62,43 @@ def _create_node(spec: NodeCreateBase):
         )
 
 
+def _composition_parents(spec: NodeCreateBase, dag) -> list[str]:
+    from zeropoint_agent.nodes.config.directory import DirectoryVar
+    from zeropoint_agent.nodes.config.namespaced import NamespacedVar
+    from zeropoint_agent.nodes.config.output import OutputVar
+    from zeropoint_agent.nodes.config.var import Var
+    from zeropoint_agent.value_composition import composition_references
+
+    config = (
+        spec.config.model_dump()
+        if hasattr(spec.config, "model_dump")
+        else spec.config
+    )
+    references = composition_references(
+        config.get("value") if isinstance(config, dict) else None
+    )
+    var_types = (Var, NamespacedVar, OutputVar, DirectoryVar)
+    for reference in references:
+        if reference == spec.id or reference.startswith(f"{spec.id}/"):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Var reference would create a cycle: {reference}",
+            )
+        try:
+            entry = dag.get(reference)
+        except KeyError as error:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Var reference not found: {reference}",
+            ) from error
+        if not isinstance(entry.node, var_types):
+            raise HTTPException(
+                status_code=400,
+                detail=f"composition reference is not a Var: {reference}",
+            )
+    return references
+
+
 @router.post("/nodes", response_model=CreateNodeResponse)
 async def add_node(spec: NodeCreateRequest, request: Request):
     """Add a single node to the existing graph.
@@ -79,12 +116,16 @@ async def add_node(spec: NodeCreateRequest, request: Request):
     try:
         _validate_node_id(spec.id)
         dag = request.app.state.dag
+        parents = list(spec.parents)
+        for reference in _composition_parents(spec, dag):
+            if reference not in parents:
+                parents.append(reference)
         # Check the canonical owner namespace and every explicit Namespace
         # parent before mutating. Ownership comes from the node id, so callers
         # cannot bypass namespace creation policy by omitting the owner edge.
         from zeropoint_agent.nodes.config.namespace import Namespace
         owner_id = spec.id.rpartition("/")[0]
-        namespace_ids = list(spec.parents)
+        namespace_ids = list(parents)
         if owner_id and owner_id not in namespace_ids:
             namespace_ids.append(owner_id)
         for pid in namespace_ids:
@@ -114,7 +155,7 @@ async def add_node(spec: NodeCreateRequest, request: Request):
                     )
         with graph_transaction(dag):
             node = _create_node(spec)
-            dag.add(spec.id, node, parents=spec.parents,
+            dag.add(spec.id, node, parents=parents,
                     perms=getattr(spec, "perms", "***") or "***",
                     tags=getattr(spec, "tags", None) or None,
                     default_property=spec.default_property)

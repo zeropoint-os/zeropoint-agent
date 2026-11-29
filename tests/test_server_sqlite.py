@@ -139,6 +139,48 @@ class ServerSQLiteTests(unittest.TestCase):
             self.assertEqual(node["parents"], ["settings"])
             self.assertIn("settings/target", node["links"])
 
+    def test_var_composition_derives_links_and_renders_references(self):
+        with self.client() as client:
+            self.create_namespace(client, "settings")
+            target = client.post("/api/graph/nodes", json={
+                "id": "settings/target",
+                "type": "var",
+                "config": {"name": "target", "value": "world"},
+                "parents": ["settings"],
+                "perms": "rwd",
+            })
+            self.assertEqual(target.status_code, 200, target.text)
+            source = client.post("/api/graph/nodes", json={
+                "id": "settings/source",
+                "type": "var",
+                "config": {
+                    "name": "source",
+                    "value": {
+                        "kind": "composition",
+                        "parts": [
+                            {"literal": "Hello "},
+                            {"ref": "settings/target"},
+                            {"literal": "!"},
+                        ],
+                    },
+                },
+                "parents": ["settings"],
+                "perms": "rwd",
+            })
+            self.assertEqual(source.status_code, 200, source.text)
+            source_node = client.get(
+                "/api/graph/nodes/settings/source"
+            ).json()
+            self.assertIn("settings/target", source_node["links"])
+
+            started = client.post("/api/graph/resolve")
+            self.assertEqual(started.status_code, 202, started.text)
+            self.assertEqual(self.wait_for_resolve(client)["status"], "succeeded")
+            resolved = client.get(
+                "/api/graph/nodes/settings/source"
+            ).json()
+            self.assertEqual(resolved["output"]["value"], "Hello world!")
+
     def test_namespace_default_property_is_instance_metadata(self):
         with self.client() as client:
             created = client.post("/api/graph/nodes", json={
