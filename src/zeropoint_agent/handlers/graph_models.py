@@ -29,6 +29,7 @@ class GraphNodeBase(BaseModel):
     outputs: List[str]
     children: List[str]
     links: List[str]
+    default_property: Optional[str] = None
     error: Optional[str]
     path: Optional[str]
     perms: str
@@ -49,6 +50,7 @@ class NodeCreateBase(BaseModel):
     parents: List[str] = []
     perms: str = "***"
     tags: List[str] = []
+    default_property: Optional[str] = None
 
 
 class CreateNodeResponse(BaseModel):
@@ -63,6 +65,7 @@ class NodeUpdateBase(BaseModel):
     config: Any = None
     perms: Optional[str] = None
     parents: Optional[List[str]] = None
+    default_property: Optional[str] = None
 
 
 class UpdateNodeResponse(BaseModel):
@@ -266,13 +269,16 @@ def _build_node_models() -> tuple[Any, Any, Any]:
         update_config_model = _update_config_model(node_class)
         _, output_type = _type_bindings_and_output(node_class)
 
+        resource_fields: Dict[str, tuple[Any, Any]] = {
+            "type": (Literal[node_class.__name__], ...),
+            "config": (resource_config_model, ...),
+            "output": (Optional[output_type], None),
+        }
         resource_model = create_model(
             f"{node_class.__name__}Resource",
             __module__=__name__,
             __base__=GraphNodeBase,
-            type=(Literal[node_class.__name__], ...),
-            config=(resource_config_model, ...),
-            output=(Optional[output_type], None),
+            **resource_fields,
         )
         globals()[resource_model.__name__] = resource_model
         resource_models.append(resource_model)

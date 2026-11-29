@@ -64,6 +64,24 @@ class OpenAPIGraphModelTests(unittest.TestCase):
         self.assertNotIn("hardware_inventory", NODE_REGISTRY)
         self.assertNotIn("disks", NODE_REGISTRY)
 
+    def test_default_property_metadata_is_overrideable_and_registry_derived(self):
+        self.assertEqual(NODE_REGISTRY["module"].default_property, "children")
+        self.assertEqual(NODE_REGISTRY["disk"].default_property, "children")
+        for node_type in (
+            "disk_inventory",
+            "gpu_inventory",
+            "network_inventory",
+            "pci_inventory",
+            "system_inventory",
+            "usb_inventory",
+        ):
+            self.assertEqual(NODE_REGISTRY[node_type].default_property, "children")
+
+        namespace_create = self.components["NamespaceCreateRequest"]
+        namespace_update = self.components["NamespaceUpdateRequest"]
+        self.assertIn("default_property", namespace_create["properties"])
+        self.assertIn("default_property", namespace_update["properties"])
+
     def test_generic_subclasses_resolve_concrete_config_types(self):
         directory_value = self.components["DirectoryVarConfig"]["properties"][
             "value"

@@ -137,3 +137,27 @@ class Partition(INode[DiskResult, PartitionResult]):
             description=f"Wipe partition {self.number}",
             exec_start=f"wipefs -a {device}",
         ))
+
+    def remove_with_input(
+        self,
+        input: DiskResult,
+        mode: ResolveMode,
+    ) -> NodeResult[PartitionResult]:
+        if mode == ResolveMode.MOCK:
+            return NodeResult.success()
+        stable_id = self.stable_id or f"{input.stable_id}-part{self.number}"
+        if not _ops.device_for(stable_id):
+            return NodeResult.success()
+        disk_device = input.device_path or _ops.device_for(input.stable_id)
+        if not disk_device:
+            return NodeResult.failed(f"parent disk not found: {input.stable_id}")
+        operation = _ops.delete_partition(disk_device, self.number)
+        if not operation.ok:
+            return NodeResult.failed(
+                f"sfdisk delete failed (exit {operation.returncode}): "
+                f"{operation.stderr}"
+            )
+        _ops.settle()
+        if _ops.device_for(stable_id):
+            return NodeResult.pending_reboot()
+        return NodeResult.success()

@@ -98,7 +98,8 @@ async def add_node(spec: NodeCreateRequest, request: Request):
             node = _create_node(spec)
             dag.add(spec.id, node, parents=spec.parents,
                     perms=getattr(spec, "perms", "***") or "***",
-                    tags=getattr(spec, "tags", None) or None)
+                    tags=getattr(spec, "tags", None) or None,
+                    default_property=spec.default_property)
         return {"ok": True, "node_id": spec.id}
     except HTTPException:
         raise

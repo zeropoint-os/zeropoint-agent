@@ -6,7 +6,7 @@ from dataclasses import field
 from typing import List, Optional
 
 from zeropoint_agent.hw_probe import HWProbe
-from zeropoint_agent.inode import INode, ResolveMode, NodeResult
+from zeropoint_agent.inode import INode, ResolveMode, NodeResult, default_property
 
 logger = logging.getLogger(__name__)
 
@@ -26,6 +26,7 @@ class DiskResult:
     holders: List[str] = field(default_factory=list)
 
 
+@default_property("children")
 @dataclass
 class Disk(INode[None, DiskResult]):
     """Discovers/registers a disk by stable ID. Root node."""

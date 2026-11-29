@@ -157,21 +157,36 @@ export function PropertyInspector(props: Props) {
             onLink, onUnlink, onNavigateTo,
         }
         : undefined;
+    const relationCtx: RelationshipContext = {
+        allNodes: allNodes || [],
+        onNavigateTo,
+        onAddChild,
+    };
+    let promotedRow: Row | undefined;
+    if (!editable && node?.default_property) {
+        const index = rows.findIndex(row => row.name === node.default_property);
+        if (index >= 0) {
+            [promotedRow] = rows.splice(index, 1);
+        }
+    }
 
     return (
-        <div class="detail-section">
-            <div class="detail-section-title">properties</div>
-            <FieldList
-                rows={rows}
-                editable={editable}
-                linkCtx={linkCtx}
-                relationCtx={{
-                    allNodes: allNodes || [],
-                    onNavigateTo,
-                    onAddChild,
-                }}
-            />
-        </div>
+        <>
+            {promotedRow && (
+                <PromotedProperty row={promotedRow} relationCtx={relationCtx} />
+            )}
+            {rows.length > 0 && (
+                <div class="detail-section">
+                    <div class="detail-section-title">properties</div>
+                    <FieldList
+                        rows={rows}
+                        editable={editable}
+                        linkCtx={linkCtx}
+                        relationCtx={relationCtx}
+                    />
+                </div>
+            )}
+        </>
     );
 }
 
@@ -191,14 +206,71 @@ interface RelationshipContext {
     onAddChild?: () => void;
 }
 
+function relationshipNodes(ids: string[], context: RelationshipContext): DagNode[] {
+    const byId = new Map(context.allNodes.map(node => [node.id, node]));
+    return ids.map(id => byId.get(id)).filter(Boolean) as DagNode[];
+}
+
+function RelationshipTiles({ name, ids, context }: {
+    name: string;
+    ids: string[];
+    context: RelationshipContext;
+}) {
+    const nodes = relationshipNodes(ids, context);
+    const canAdd = name === 'children' && !!context.onAddChild;
+    if (nodes.length === 0 && !canAdd) return null;
+    return (
+        <div class="tiles" style="padding: 0;">
+            {nodes.map(node => (
+                <Tile
+                    key={node.id}
+                    node={node}
+                    onClick={() => context.onNavigateTo?.(node.id)}
+                />
+            ))}
+            {canAdd && (
+                <button
+                    class="tile tile-add"
+                    onClick={context.onAddChild}
+                    aria-label="add child"
+                >
+                    <div class="tile-add-icon">+</div>
+                    <div class="tile-add-label">add</div>
+                </button>
+            )}
+        </div>
+    );
+}
+
+function PromotedProperty({ row, relationCtx }: {
+    row: Row;
+    relationCtx: RelationshipContext;
+}) {
+    if (row.type === 'relations') {
+        return (
+            <div class="detail-section detail-promoted-property">
+                <RelationshipTiles
+                    name={row.name}
+                    ids={Array.isArray(row.value) ? row.value : []}
+                    context={relationCtx}
+                />
+            </div>
+        );
+    }
+    return (
+        <div class="detail-section detail-promoted-property">
+            <Field row={row} relationCtx={relationCtx} />
+        </div>
+    );
+}
+
 function RelationshipField({ name, ids, context }: {
     name: string;
     ids: string[];
     context: RelationshipContext;
 }) {
     const [open, setOpen] = useState(false);
-    const byId = new Map(context.allNodes.map(node => [node.id, node]));
-    const nodes = ids.map(id => byId.get(id)).filter(Boolean) as DagNode[];
+    const nodes = relationshipNodes(ids, context);
     const canAdd = name === 'children' && !!context.onAddChild;
     if (nodes.length === 0 && !canAdd) return null;
     return (
@@ -214,25 +286,7 @@ function RelationshipField({ name, ids, context }: {
             </button>
             {open && (
                 <div class="nested-body">
-                    <div class="tiles" style="padding: 0;">
-                        {nodes.map(node => (
-                            <Tile
-                                key={node.id}
-                                node={node}
-                                onClick={() => context.onNavigateTo?.(node.id)}
-                            />
-                        ))}
-                        {canAdd && (
-                            <button
-                                class="tile tile-add"
-                                onClick={context.onAddChild}
-                                aria-label="add child"
-                            >
-                                <div class="tile-add-icon">+</div>
-                                <div class="tile-add-label">add</div>
-                            </button>
-                        )}
-                    </div>
+                    <RelationshipTiles name={name} ids={ids} context={context} />
                 </div>
             )}
         </div>

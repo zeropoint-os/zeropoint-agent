@@ -6,7 +6,12 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any, Dict
 
-from zeropoint_agent.inode import NodeResult, NodeStatus, ResolveMode
+from zeropoint_agent.inode import (
+    NodeResult,
+    NodeStatus,
+    ResolveMode,
+    default_property,
+)
 from zeropoint_agent.module_installer import build_module_child_plan
 from zeropoint_agent.nodes.config.namespace import (
     Namespace,
@@ -18,6 +23,7 @@ from zeropoint_agent.nodes.config.var import Var
 logger = logging.getLogger(__name__)
 
 
+@default_property("children")
 @dataclass
 class Module(Namespace):
     """A pinned module source whose resolve produces its complete child graph."""

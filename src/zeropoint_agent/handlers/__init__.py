@@ -117,6 +117,11 @@ def node_to_dict(nid: str, entry, dag=None, relationships=None) -> dict:
         "perms": entry.perms,
         "tags": sorted(entry.tags),
         "producer_id": entry.producer_id,
+        "default_property": (
+            entry.default_property
+            if entry.default_property is not None
+            else entry.node.default_property
+        ),
     }
     if dag is not None:
         relation_values = (relationships or node_relationships(dag))[nid]

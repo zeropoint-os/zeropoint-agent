@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, ClassVar, Dict, Generic, Mapping, TypeVar
 
 from zeropoint_agent.hw_probe import HWProbe
-from zeropoint_agent.inode import INode, NodeResult, ResolveMode
+from zeropoint_agent.inode import INode, NodeResult, ResolveMode, default_property
 from zeropoint_agent.json_types import JsonValue
 
 Detected = TypeVar("Detected")
@@ -183,6 +183,7 @@ class HardwareInventoryResult:
     devices: Dict[str, str] = field(default_factory=dict)
 
 
+@default_property("children")
 class HardwareInventory(INode[None, HardwareInventoryResult], ABC, Generic[Detected]):
     refresh_on_resolve: ClassVar[bool] = True
     kind: ClassVar[str]

@@ -339,6 +339,16 @@ def create_app() -> FastAPI:
                             node,
                             parents=parents,
                             perms=perms,
+                            default_property=(
+                                "children"
+                                if node_id in {
+                                    "hardware",
+                                    "modules",
+                                    "settings",
+                                    "system",
+                                }
+                                else None
+                            ),
                         )
         event_loop = asyncio.get_running_loop()
         logger.info("Graph store initialized (%d nodes loaded)",

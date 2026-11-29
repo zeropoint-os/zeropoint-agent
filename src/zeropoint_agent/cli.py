@@ -274,9 +274,12 @@ def node_get(node_id: str):
               help='Permission string, 3 chars from r/w/d/*/-  (default "***").')
 @click.option("--tags", "tags", multiple=True,
               help="Creator-assigned tag for categorized views (repeatable).")
+@click.option("--default-property",
+              help="Existing resource property to promote in clients.")
 def node_add(node_type: str, node_id: str,
              parents: Tuple[str, ...], config_kvs: Tuple[str, ...],
-             perms: str, tags: Tuple[str, ...]):
+             perms: str, tags: Tuple[str, ...],
+             default_property: Optional[str]):
     """Create a new node. Errors 409 if the id already exists."""
     payload = {
         "id": node_id,
@@ -285,6 +288,7 @@ def node_add(node_type: str, node_id: str,
         "parents": list(parents),
         "perms": perms,
         "tags": list(tags),
+        "default_property": default_property,
     }
     _emit(_request("POST", "/api/graph/nodes", json=payload))
 
@@ -300,9 +304,12 @@ def node_add(node_type: str, node_id: str,
               help='Permission string, 3 chars from r/w/d/*/-  (default "***").')
 @click.option("--tags", "tags", multiple=True,
               help="Creator-assigned tag for categorized views (repeatable).")
+@click.option("--default-property",
+              help="Existing resource property to promote in clients.")
 def node_ensure(node_type: str, node_id: str,
                 parents: Tuple[str, ...], config_kvs: Tuple[str, ...],
-                perms: str, tags: Tuple[str, ...]):
+                perms: str, tags: Tuple[str, ...],
+                default_property: Optional[str]):
     """Create the node if absent; do nothing if it already exists.
 
     Same shape as `add`, but tolerates 409 (already-exists). Use this
@@ -316,6 +323,7 @@ def node_ensure(node_type: str, node_id: str,
         "parents": list(parents),
         "perms": perms,
         "tags": list(tags),
+        "default_property": default_property,
     }
     resp = _request("POST", "/api/graph/nodes", json=payload)
     if resp.status_code == 409:
@@ -331,7 +339,14 @@ def node_ensure(node_type: str, node_id: str,
               help="Config key=value to set (repeatable).")
 @click.option("--perms", "perms",
               help="New permissions string (3 chars from r/w/d/-/*).")
-def node_update(node_id: str, config_kvs: Tuple[str, ...], perms: Optional[str]):
+@click.option("--default-property",
+              help="Existing resource property to promote in clients.")
+def node_update(
+    node_id: str,
+    config_kvs: Tuple[str, ...],
+    perms: Optional[str],
+    default_property: Optional[str],
+):
     """Edit a node's config and/or permissions.
 
     Config changes reset the node (and descendants) to PENDING.
@@ -351,8 +366,14 @@ def node_update(node_id: str, config_kvs: Tuple[str, ...], perms: Optional[str])
         body["config"] = _parse_kv(config_kvs)
     if perms is not None:
         body["perms"] = perms
-    if not body:
-        click.echo("error: nothing to update (need --config or --perms)", err=True)
+    if default_property is not None:
+        body["default_property"] = default_property
+    if len(body) == 1:
+        click.echo(
+            "error: nothing to update "
+            "(need --config, --perms or --default-property)",
+            err=True,
+        )
         sys.exit(2)
     _emit(_request("PUT", f"/api/graph/nodes/{quote(node_id, safe='/')}", json=body))
 

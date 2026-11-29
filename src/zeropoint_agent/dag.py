@@ -98,6 +98,7 @@ class NodeEntry:
     # Node whose successful resolve produced this definition. None for
     # user-authored and statically seeded nodes.
     producer_id: Optional[str] = None
+    default_property: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -195,7 +196,8 @@ class DAG:
             parents: Optional[List[str]] = None,
             perms: str = "***",
             tags: Optional[Iterable[str]] = None,
-            producer_id: Optional[str] = None) -> str:
+            producer_id: Optional[str] = None,
+            default_property: Optional[str] = None) -> str:
         """Add a new node with type-checked edges.
 
         Raises:
@@ -261,6 +263,7 @@ class DAG:
         entry.perms = perms
         entry.tags = set(tags) if tags else set()
         entry.producer_id = producer_id
+        entry.default_property = default_property
         if self._store:
             from zeropoint_agent.graph_store import StoredNode
             config = {k: v for k, v in node.__dict__.items() if not k.startswith("_")}
@@ -270,7 +273,8 @@ class DAG:
                     node_class=f"{type(node).__module__}.{type(node).__name__}",
                     config=config, perms=entry.perms,
                     tags=sorted(entry.tags),
-                    producer_id=producer_id))
+                    producer_id=producer_id,
+                    default_property=default_property))
                 for parent_id in parents:
                     self._store.add_edge(parent_id, node_id)
 
@@ -311,6 +315,7 @@ class DAG:
             stored_tags = getattr(stored, "tags", None) or []
             entry.tags = set(stored_tags)
             entry.producer_id = getattr(stored, "producer_id", None)
+            entry.default_property = getattr(stored, "default_property", None)
             if getattr(stored, "output", None) is not None:
                 entry.output = _decode_output(
                     getattr(stored, "output_type", None),
@@ -377,6 +382,7 @@ class DAG:
                         perms=spec.perms,
                         tags=spec.tags,
                         producer_id=producer_id,
+                        default_property=spec.default_property,
                     )
                     added.add(node_id)
                 else:
@@ -418,6 +424,7 @@ class DAG:
                         or existing.parents != list(spec.parents)
                         or existing.perms != spec.perms
                         or existing.tags != set(spec.tags)
+                        or existing.default_property != spec.default_property
                     )
                     if definition_changed:
                         self._replace_produced_node(
@@ -530,6 +537,7 @@ class DAG:
                     perms=spec.perms,
                     tags=list(spec.tags),
                     producer_id=producer_id,
+                    default_property=spec.default_property,
                 ),
                 list(spec.parents),
             )
@@ -549,6 +557,7 @@ class DAG:
         entry.perms = spec.perms
         entry.tags = set(spec.tags)
         entry.producer_id = producer_id
+        entry.default_property = spec.default_property
 
     def _compute_path(self, node: INode, parents: List[str]) -> str:
         """Compute a node's path from its Namespace parents.

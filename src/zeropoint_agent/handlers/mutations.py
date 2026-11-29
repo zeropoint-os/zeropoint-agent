@@ -113,6 +113,7 @@ async def update_node(
 
     _require_bit(dag, node_id, "w", "writable")
 
+    default_property_supplied = "default_property" in body.model_fields_set
     config = (
         body.config.model_dump(exclude_unset=True)
         if hasattr(body.config, "model_dump")
@@ -120,10 +121,19 @@ async def update_node(
     )
     perms = body.perms
     parents = body.parents
-    if config is None and perms is None and parents is None:
+    default_property = body.default_property
+    if (
+        config is None
+        and perms is None
+        and parents is None
+        and not default_property_supplied
+    ):
         raise HTTPException(
             status_code=400,
-            detail="PUT body must include at least one of: config, perms, parents",
+            detail=(
+                "PUT body must include at least one of: "
+                "config, perms, parents, default_property"
+            ),
         )
 
     # ---- validation -----------------------------------------------------
@@ -249,6 +259,14 @@ async def update_node(
                     invalidated,
                     len(_get_all_descendants(dag, node_id)),
                 )
+
+            if default_property_supplied:
+                entry.default_property = default_property
+                if dag._store:
+                    dag._store.set_default_property(
+                        node_id,
+                        default_property,
+                    )
     except HTTPException:
         raise
     except Exception as e:

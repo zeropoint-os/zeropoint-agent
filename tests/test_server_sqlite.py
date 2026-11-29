@@ -139,6 +139,28 @@ class ServerSQLiteTests(unittest.TestCase):
             self.assertEqual(node["parents"], ["settings"])
             self.assertIn("settings/target", node["links"])
 
+    def test_namespace_default_property_is_instance_metadata(self):
+        with self.client() as client:
+            created = client.post("/api/graph/nodes", json={
+                "id": "hardware",
+                "type": "namespace",
+                "config": {"name": "hardware"},
+                "default_property": "children",
+                "perms": "rwd",
+            })
+            self.assertEqual(created.status_code, 200, created.text)
+            node = client.get("/api/graph/nodes/hardware").json()
+            self.assertEqual(node["type"], "Namespace")
+            self.assertEqual(node["default_property"], "children")
+
+            updated = client.put("/api/graph/nodes/hardware", json={
+                "type": "namespace",
+                "default_property": "links",
+            })
+            self.assertEqual(updated.status_code, 200, updated.text)
+            node = client.get("/api/graph/nodes/hardware").json()
+            self.assertEqual(node["default_property"], "links")
+
     def test_reboot_is_top_level_and_uses_current_resolve(self):
         with self.client(seed=True) as client:
             response = client.post("/api/reboot")

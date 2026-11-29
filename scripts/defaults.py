@@ -84,7 +84,23 @@ def main() -> None:
         with graph_transaction(dag):
             for node_id, node, parents, perms, tags in specs:
                 if node_id not in dag.nodes:
-                    dag.add(node_id, node, parents=parents, perms=perms, tags=tags)
+                    dag.add(
+                        node_id,
+                        node,
+                        parents=parents,
+                        perms=perms,
+                        tags=tags,
+                        default_property=(
+                            "children"
+                            if node_id in {
+                                "hardware",
+                                "modules",
+                                "settings",
+                                "system",
+                            }
+                            else None
+                        ),
+                    )
     finally:
         store.close()
 

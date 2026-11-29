@@ -105,6 +105,31 @@ class CommandDagCompilerTests(unittest.TestCase):
         self.assertEqual(command.before.config["value"], "old")
         self.assertEqual(command.after.config["value"], "new")
 
+    def test_refreshing_producer_waits_for_removed_output(self):
+        applied = snapshot(
+            definition("inventory"),
+            NodeDefinition(
+                id="inventory/device",
+                node_type="Device",
+                node_class="tests.Device",
+                config={},
+                parents=("inventory",),
+                producer_id="inventory",
+            ),
+        )
+        desired = snapshot(definition("inventory"))
+        plan = compile_command_plan(
+            applied,
+            desired,
+            refresh=["inventory"],
+        )
+
+        self.assertIn(("inventory", "inventory/device"), plan.dependencies)
+        self.assertEqual(
+            plan.topological_order(),
+            ["inventory/device", "inventory"],
+        )
+
 
 class CommandDagPersistenceTests(unittest.TestCase):
     def test_plan_and_dependencies_are_persisted_atomically(self):

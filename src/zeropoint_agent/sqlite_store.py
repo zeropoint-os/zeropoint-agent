@@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
 SCHEMA_VERSION = 1
 
 _SCHEMA = r"""
-CREATE TABLE nodes (id TEXT PRIMARY KEY, node_type TEXT NOT NULL, node_class TEXT NOT NULL, config_json TEXT NOT NULL CHECK(json_valid(config_json)), permissions TEXT NOT NULL DEFAULT '***' CHECK(length(permissions)=3), tags_json TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(tags_json)), producer_node_id TEXT REFERENCES nodes(id) ON DELETE SET NULL, created_at TEXT NOT NULL DEFAULT(strftime('%Y-%m-%dT%H:%M:%fZ','now')), updated_at TEXT NOT NULL DEFAULT(strftime('%Y-%m-%dT%H:%M:%fZ','now'))) STRICT;
+CREATE TABLE nodes (id TEXT PRIMARY KEY, node_type TEXT NOT NULL, node_class TEXT NOT NULL, config_json TEXT NOT NULL CHECK(json_valid(config_json)), permissions TEXT NOT NULL DEFAULT '***' CHECK(length(permissions)=3), tags_json TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(tags_json)), default_property TEXT, producer_node_id TEXT REFERENCES nodes(id) ON DELETE SET NULL, created_at TEXT NOT NULL DEFAULT(strftime('%Y-%m-%dT%H:%M:%fZ','now')), updated_at TEXT NOT NULL DEFAULT(strftime('%Y-%m-%dT%H:%M:%fZ','now'))) STRICT;
 CREATE TABLE edges (parent_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE, child_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE, position INTEGER NOT NULL CHECK(position>=0), PRIMARY KEY(parent_id,child_id), UNIQUE(child_id,position), CHECK(parent_id<>child_id)) STRICT;
 CREATE INDEX edges_by_parent ON edges(parent_id,position,child_id);
 CREATE INDEX edges_by_child ON edges(child_id,position,parent_id);
@@ -53,6 +53,7 @@ SELECT
     s.error,
     n.permissions,
     n.tags_json,
+    n.default_property,
     n.producer_node_id
 FROM nodes AS n
 JOIN node_state AS s ON s.node_id = n.id
@@ -230,6 +231,7 @@ class SQLiteGraphStore(GraphStore):
             perms=row["permissions"],
             tags=list(tags) if isinstance(tags, list) else [],
             producer_id=row["producer_node_id"],
+            default_property=row["default_property"],
         )
 
     def add_node(self, node: StoredNode) -> None:
@@ -238,8 +240,8 @@ class SQLiteGraphStore(GraphStore):
                 """
                 INSERT INTO nodes(
                     id, node_type, node_class, config_json, permissions, tags_json,
-                    producer_node_id
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    default_property, producer_node_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     node.id,
@@ -248,6 +250,7 @@ class SQLiteGraphStore(GraphStore):
                     _json_dumps(node.config),
                     node.perms,
                     _json_dumps(list(node.tags)),
+                    node.default_property,
                     node.producer_id,
                 ),
             )
@@ -277,7 +280,8 @@ class SQLiteGraphStore(GraphStore):
                 """
                 UPDATE nodes
                 SET node_type = ?, node_class = ?, config_json = ?,
-                    permissions = ?, tags_json = ?, producer_node_id = ?,
+                    permissions = ?, tags_json = ?, default_property = ?,
+                    producer_node_id = ?,
                     updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
                 WHERE id = ?
                 """,
@@ -287,6 +291,7 @@ class SQLiteGraphStore(GraphStore):
                     _json_dumps(node.config),
                     node.perms,
                     _json_dumps(list(node.tags)),
+                    node.default_property,
                     node.producer_id,
                     node.id,
                 ),
@@ -495,6 +500,23 @@ class SQLiteGraphStore(GraphStore):
                 WHERE id = ?
                 """,
                 (_json_dumps(list(tags)), node_id),
+            )
+            self._require_updated(cursor, node_id)
+
+    def set_default_property(
+        self,
+        node_id: str,
+        default_property: Optional[str],
+    ) -> None:
+        with self._write_scope():
+            cursor = self._conn.execute(
+                """
+                UPDATE nodes
+                SET default_property = ?,
+                    updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                WHERE id = ?
+                """,
+                (default_property, node_id),
             )
             self._require_updated(cursor, node_id)
 

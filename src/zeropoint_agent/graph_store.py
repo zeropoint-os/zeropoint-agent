@@ -29,6 +29,7 @@ class StoredNode:
     perms: str = "***"
     tags: List[str] = field(default_factory=list)
     producer_id: Optional[str] = None
+    default_property: Optional[str] = None
 
 
 class GraphStore(ABC):
@@ -114,6 +115,14 @@ class GraphStore(ABC):
 
     @abstractmethod
     def set_tags(self, node_id: str, tags: List[str]) -> None:
+        pass
+
+    @abstractmethod
+    def set_default_property(
+        self,
+        node_id: str,
+        default_property: Optional[str],
+    ) -> None:
         pass
 
     @abstractmethod

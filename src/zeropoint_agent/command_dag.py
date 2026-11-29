@@ -19,6 +19,7 @@ class NodeDefinition:
     perms: str = "***"
     tags: Tuple[str, ...] = ()
     producer_id: str | None = None
+    default_property: str | None = None
     status: str = field(default="pending", compare=False)
     output: Dict[str, Any] | None = field(default=None, compare=False)
     output_type: str | None = field(default=None, compare=False)
@@ -39,6 +40,7 @@ class NodeDefinition:
             perms=node.perms,
             tags=tuple(sorted(node.tags)),
             producer_id=node.producer_id,
+            default_property=node.default_property,
             status=node.status,
             output=dict(node.output) if node.output is not None else None,
             output_type=node.output_type,
@@ -58,6 +60,11 @@ class NodeDefinition:
             producer_id=(
                 str(value["producer_id"])
                 if value.get("producer_id") is not None
+                else None
+            ),
+            default_property=(
+                str(value["default_property"])
+                if value.get("default_property") is not None
                 else None
             ),
             status=str(value.get("status") or "pending"),
@@ -313,6 +320,15 @@ def compile_command_plan(
             child = commands.get(child_id)
             if child is not None and child.action == CommandAction.RESOLVE:
                 dependencies.add((parent_id, child_id))
+
+    # Dynamic producers refresh only after their removed output nodes have
+    # completed teardown. Otherwise a hardware probe can recreate deleted
+    # desired nodes before their remove commands run.
+    for node_id in diff.removed:
+        producer_id = applied.nodes[node_id].producer_id
+        producer = commands.get(producer_id) if producer_id else None
+        if producer is not None and producer.action == CommandAction.RESOLVE:
+            dependencies.add((producer_id, node_id))
 
     plan = CommandPlan(
         applied=applied,
