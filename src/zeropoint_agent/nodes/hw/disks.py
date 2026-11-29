@@ -23,6 +23,7 @@ from zeropoint_agent.nodes.hw.partition import Partition
 class DiskInventory(HardwareInventory[DetectedDisk]):
     """Enumerates disks and produces their storage subtrees."""
 
+    description: str = "Block devices, partitions, filesystems, and mounts."
     kind: ClassVar[str] = "disk"
     display_name: ClassVar[str] = "disks"
     device_tags: ClassVar[tuple[str, ...]] = ("disk",)

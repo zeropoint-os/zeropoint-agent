@@ -300,7 +300,7 @@ def create_app() -> FastAPI:
                             description="Detected hardware and storage devices.",
                         ),
                         [],
-                        "rwd",
+                        "r*d",
                     ),
                     (
                         "hardware/disks",

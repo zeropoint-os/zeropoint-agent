@@ -112,6 +112,18 @@ class OpenAPIGraphModelTests(unittest.TestCase):
         self.assertNotIn("friendly_name", namespace_create["properties"])
         self.assertNotIn("friendly_name", namespace_update["properties"])
 
+    def test_hardware_inventories_declare_descriptions(self):
+        for node_type in (
+            "disk_inventory",
+            "gpu_inventory",
+            "network_inventory",
+            "pci_inventory",
+            "system_inventory",
+            "usb_inventory",
+        ):
+            inventory = NODE_REGISTRY[node_type]()
+            self.assertTrue(inventory.description)
+
     def test_generic_subclasses_resolve_concrete_config_types(self):
         directory_value = self.components["DirectoryVarConfig"]["properties"][
             "value"

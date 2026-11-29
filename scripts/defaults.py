@@ -58,7 +58,7 @@ def main() -> None:
             ("settings", Namespace(name="settings", description="Global configuration and detected system values."), [], "rw*", []),
             ("modules", Namespace(name="modules", description="Installed application modules."), [], "rw*", []),
             ("system", Namespace(name="system", description="Agent-managed system services and infrastructure."), [], "rw-", []),
-            ("hardware", Namespace(name="hardware", description="Detected hardware and storage devices."), [], "rwd", []),
+            ("hardware", Namespace(name="hardware", description="Detected hardware and storage devices."), [], "r*d", []),
             ("hardware/disks", DiskInventory(), ["hardware"], "r--", ["system"]),
             ("hardware/gpus", GpuInventory(), ["hardware"], "r--", ["system"]),
             ("hardware/networks", NetworkInventory(), ["hardware"], "r--", ["system"]),

@@ -269,6 +269,7 @@ class FlatHardwareInventory(HardwareInventory[Dict[str, Any]], ABC):
 
 @dataclass
 class GpuInventory(FlatHardwareInventory):
+    description: str = "Graphics and compute devices available to workloads."
     kind: ClassVar[str] = "gpu"
     display_name: ClassVar[str] = "gpus"
     device_tags: ClassVar[tuple[str, ...]] = ("gpu",)
@@ -303,6 +304,7 @@ class GpuInventory(FlatHardwareInventory):
 
 @dataclass
 class NetworkInventory(FlatHardwareInventory):
+    description: str = "Network interfaces and their current hardware state."
     kind: ClassVar[str] = "network"
     display_name: ClassVar[str] = "networks"
     device_tags: ClassVar[tuple[str, ...]] = ("network",)
@@ -313,6 +315,7 @@ class NetworkInventory(FlatHardwareInventory):
 
 @dataclass
 class UsbInventory(FlatHardwareInventory):
+    description: str = "Devices attached over USB."
     kind: ClassVar[str] = "usb"
     display_name: ClassVar[str] = "usbs"
     device_tags: ClassVar[tuple[str, ...]] = ("usb",)
@@ -323,6 +326,7 @@ class UsbInventory(FlatHardwareInventory):
 
 @dataclass
 class PciInventory(FlatHardwareInventory):
+    description: str = "Devices attached to the PCI bus."
     kind: ClassVar[str] = "pci"
     display_name: ClassVar[str] = "pcis"
     device_tags: ClassVar[tuple[str, ...]] = ("pci",)
@@ -333,6 +337,7 @@ class PciInventory(FlatHardwareInventory):
 
 @dataclass
 class SystemInventory(FlatHardwareInventory):
+    description: str = "Processor, memory, kernel, and machine information."
     kind: ClassVar[str] = "system"
     display_name: ClassVar[str] = "system"
     device_tags: ClassVar[tuple[str, ...]] = ("system",)

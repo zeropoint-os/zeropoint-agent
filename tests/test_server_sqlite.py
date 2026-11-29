@@ -161,6 +161,45 @@ class ServerSQLiteTests(unittest.TestCase):
             node = client.get("/api/graph/nodes/hardware").json()
             self.assertEqual(node["default_property"], "links")
 
+    def test_namespace_without_effective_write_rejects_new_children(self):
+        with self.client() as client:
+            hardware = client.post("/api/graph/nodes", json={
+                "id": "hardware",
+                "type": "namespace",
+                "config": {"name": "hardware"},
+                "perms": "rwd",
+            })
+            self.assertEqual(hardware.status_code, 200, hardware.text)
+            existing = client.post("/api/graph/nodes", json={
+                "id": "hardware/existing",
+                "type": "namespace",
+                "config": {"name": "existing"},
+                "parents": ["hardware"],
+                "perms": "rwd",
+            })
+            self.assertEqual(existing.status_code, 200, existing.text)
+
+            updated = client.put("/api/graph/nodes/hardware", json={
+                "type": "namespace",
+                "perms": "r*d",
+            })
+            self.assertEqual(updated.status_code, 200, updated.text)
+            hardware_node = client.get("/api/graph/nodes/hardware").json()
+            self.assertEqual(hardware_node["effective_perms"], "r-d")
+            existing_node = client.get(
+                "/api/graph/nodes/hardware/existing"
+            ).json()
+            self.assertEqual(existing_node["effective_perms"], "rwd")
+
+            rejected = client.post("/api/graph/nodes", json={
+                "id": "hardware/new",
+                "type": "namespace",
+                "config": {"name": "new"},
+                "parents": ["hardware"],
+                "perms": "rwd",
+            })
+            self.assertEqual(rejected.status_code, 403, rejected.text)
+
     def test_friendly_name_uses_declared_property_and_is_optional(self):
         with self.client() as client:
             created = client.post("/api/graph/nodes", json={
