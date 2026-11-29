@@ -211,7 +211,9 @@ def cli():
 @cli.command()
 @click.option("--host", default="0.0.0.0", help="Bind address")
 @click.option("--port", default=2370, type=int, help="Port")
-def serve(host: str, port: int):
+@click.option("--reload/--no-reload", default=False,
+              help="Reload the Agent when Python source changes.")
+def serve(host: str, port: int, reload: bool):
     """Start the API server (the one local command).
 
     The server owns the persistent DAG; CLI subcommands hit its REST API.
@@ -219,9 +221,20 @@ def serve(host: str, port: int):
     import uvicorn
     from zeropoint_agent.server import app, setup_logging
     logger = setup_logging()
+    os.environ["ZEROPOINT_AGENT_PORT"] = str(port)
     app.state.api_port = port
     logger.info("Zeropoint Agent starting...")
-    uvicorn.run(app, host=host, port=port, log_config=None)
+    if reload:
+        uvicorn.run(
+            "zeropoint_agent.server:app",
+            host=host,
+            port=port,
+            log_config=None,
+            reload=True,
+            reload_dirs=["src"],
+        )
+    else:
+        uvicorn.run(app, host=host, port=port, log_config=None)
 
 
 # --- node ----------------------------------------------------------------

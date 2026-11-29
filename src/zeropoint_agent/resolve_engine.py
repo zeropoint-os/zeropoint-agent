@@ -115,7 +115,11 @@ class ResolveEngine:
             )
             target_revision, _ = self.store.get_graph_revisions()
             desired = self._desired_snapshot()
-            plan = compile_command_plan(applied, desired)
+            plan = compile_command_plan(
+                applied,
+                desired,
+                refresh=self._refresh_node_ids(),
+            )
             resolve_id = str(uuid.uuid4())
             persist_command_plan(self.store, resolve_id, target_revision, plan)
             self._launch(resolve_id)
@@ -410,7 +414,11 @@ class ResolveEngine:
         applied = GraphSnapshot.from_dict(resolve["applied_graph"])
         target_revision, _ = self.store.get_graph_revisions()
         desired = self._desired_snapshot()
-        plan = compile_command_plan(applied, desired)
+        plan = compile_command_plan(
+            applied,
+            desired,
+            refresh=self._refresh_node_ids(),
+        )
         _, desired_value, diff, commands, dependencies = plan.to_store_values()
         self.store.refresh_resolve_plan(
             resolve_id,
@@ -436,6 +444,13 @@ class ResolveEngine:
                 error=entry.error,
             )
         return GraphSnapshot(nodes=nodes)
+
+    def _refresh_node_ids(self) -> list[str]:
+        return [
+            node_id
+            for node_id, entry in self.dag.nodes.items()
+            if entry.node.refresh_on_resolve
+        ]
 
     def _desired_input(self, parents: list[str]) -> Any:
         values = [self.dag.get(parent_id).output for parent_id in parents]

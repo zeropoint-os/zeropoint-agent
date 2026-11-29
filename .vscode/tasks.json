@@ -32,7 +32,6 @@
             "label": "prepare-agent-live",
             "dependsOrder": "sequence",
             "dependsOn": [
-                "build-webui",
                 "seed-defaults-if-missing"
             ],
             "problemMatcher": []
@@ -40,9 +39,16 @@
         {
             "label": "wait-for-agent",
             "type": "shell",
-            "command": "set -a; source '${workspaceFolder}/.devcontainer/ports.env'; set +a; until curl -fsS \"http://127.0.0.1:$ZEROPOINT_AGENT_PORT/api/health\" >/dev/null; do sleep 0.25; done",
+            "command": "for _ in $(seq 1 120); do if curl -fsS --max-time 1 \"http://127.0.0.1:2370/api/health\" >/dev/null; then exit 0; fi; sleep 0.25; done; echo \"Agent did not become healthy on port 2370\" >&2; exit 1",
             "problemMatcher": [],
             "detail": "Wait for the Agent on the host-selected port before opening the WebUI"
+        },
+        {
+            "label": "wait-for-webui",
+            "type": "shell",
+            "command": "for _ in $(seq 1 120); do if curl -fsS --max-time 1 \"http://127.0.0.1:2370/api/health\" >/dev/null && curl -fsS --max-time 1 \"http://127.0.0.1:3030/\" >/dev/null; then exit 0; fi; sleep 0.25; done; echo \"Agent/WebUI did not become healthy on ports 2370/3030\" >&2; exit 1",
+            "problemMatcher": [],
+            "detail": "Wait for the Agent and separate WebUI server before launching Chrome"
         },
         {
             "label": "Reset zeropoint",
@@ -66,16 +72,9 @@
             "problemMatcher": []
         },
         {
-            "label": "Resolve graph (mock)",
-            "type": "shell",
-            "command": "ZEROPOINT_MODE=mock ZEROPOINT_AGENT_LOCAL=1 zeropoint-agent dag resolve --mode mock",
-            "detail": "Run a complete Promise-based GraphRun without external side effects",
-            "problemMatcher": []
-        },
-        {
             "label": "Check agent API",
             "type": "shell",
-            "command": "set -a; source '${workspaceFolder}/.devcontainer/ports.env'; set +a; curl -fsS \"http://127.0.0.1:$ZEROPOINT_AGENT_PORT/api/health\" | python -m json.tool",
+            "command": "curl -fsS \"http://127.0.0.1:2370/api/health\" | python -m json.tool",
             "detail": "Read the running Agent health endpoint on the host-selected port",
             "problemMatcher": []
         },

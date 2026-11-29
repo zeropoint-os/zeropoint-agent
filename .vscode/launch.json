@@ -9,6 +9,7 @@
             "console": "integratedTerminal",
             "cwd": "${workspaceFolder}",
             "justMyCode": false,
+            "subProcess": true,
             "env": {
                 "PYTHONPATH": "${workspaceFolder}/src",
                 "PYTHONUNBUFFERED": "1",
@@ -22,16 +23,54 @@
                 "--host",
                 "0.0.0.0",
                 "--port",
-                "${env:ZEROPOINT_AGENT_PORT}"
+                "2370",
+                "--reload"
             ]
         },
         {
-            "name": "WebUI",
-            "type": "pwa-chrome",
+            "name": "WebUI Watch",
+            "type": "node",
             "request": "launch",
-            "url": "http://localhost:${input:zeropointAgentPort}",
+            "runtimeExecutable": "npm",
+            "runtimeArgs": [
+                "run",
+                "dev"
+            ],
+            "cwd": "${workspaceFolder}/webui",
+            "console": "integratedTerminal",
+            "autoAttachChildProcesses": false
+        },
+        {
+            "name": "WebUI Server",
+            "type": "node",
+            "request": "launch",
+            "runtimeExecutable": "${workspaceFolder}/webui/node_modules/.bin/http-server",
+            "args": [
+                "./dist",
+                "-p",
+                "3030",
+                "--proxy",
+                "http://127.0.0.1:2370"
+            ],
+            "cwd": "${workspaceFolder}/webui",
+            "console": "integratedTerminal",
+            "autoAttachChildProcesses": false,
+            "preLaunchTask": "build-webui"
+        },
+        {
+            "name": "WebUI Browser",
+            "type": "chrome",
+            "request": "launch",
+            "browserLaunchLocation": "ui",
+            "runtimeExecutable": "stable",
+            "url": "http://localhost:3030",
             "webRoot": "${workspaceFolder}/webui",
-            "preLaunchTask": "wait-for-agent"
+            "userDataDir": "${workspaceFolder}/.vscode/cache",
+            "sourceMaps": true,
+            "outFiles": [
+                "${workspaceFolder}/webui/dist/**/*.js"
+            ],
+            "preLaunchTask": "wait-for-webui"
         }
     ],
     "compounds": [
@@ -39,20 +78,11 @@
             "name": "Agent + WebUI",
             "configurations": [
                 "Agent",
-                "WebUI"
+                "WebUI Watch",
+                "WebUI Server",
+                "WebUI Browser"
             ],
             "stopAll": true
-        }
-    ],
-    "inputs": [
-        {
-            "id": "zeropointAgentPort",
-            "type": "command",
-            "command": "shellCommand.execute",
-            "args": {
-                "command": "grep ^ZEROPOINT_AGENT_PORT= ${workspaceFolder}/.devcontainer/ports.env | cut -d= -f2 | tr -d '\\n'",
-                "useSingleResult": true
-            }
         }
     ]
 }

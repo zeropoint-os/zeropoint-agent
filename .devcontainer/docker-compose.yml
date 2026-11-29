@@ -4,12 +4,9 @@ services:
       context: ..
       dockerfile: Dockerfile
       target: develop
-    # The host chooses ZEROPOINT_AGENT_PORT in init.sh. Host networking makes
-    # that same port reachable inside and outside the container without a
-    # hardcoded Docker port mapping.
-    network_mode: host
-    env_file:
-      - ports.env
+    ports:
+      - "2370:2370"
+      - "3030:3030"
     # GPU passthrough is intentionally omitted for CPU-only development hosts.
     # A local Compose override can add the NVIDIA runtime when available.
     privileged: true

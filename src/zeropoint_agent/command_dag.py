@@ -258,11 +258,14 @@ def persist_command_plan(
 def compile_command_plan(
     applied: GraphSnapshot,
     desired: GraphSnapshot,
+    refresh: Iterable[str] = (),
 ) -> CommandPlan:
     diff = GraphDiff.between(applied, desired)
     commands: Dict[str, Command] = {}
+    refresh_ids = set(refresh) & set(desired.nodes)
 
-    for node_id in (*diff.added, *diff.updated):
+    resolve_ids = set(diff.added) | set(diff.updated) | refresh_ids
+    for node_id in sorted(resolve_ids):
         commands[node_id] = Command(
             node_id=node_id,
             action=CommandAction.RESOLVE,

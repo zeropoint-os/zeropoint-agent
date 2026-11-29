@@ -262,6 +262,7 @@ class INode(ABC, Generic[I, O]):
     # ClassVar so dataclass-based subclasses don't accidentally promote
     # this to an init field.
     default_perms: ClassVar[str] = "***"
+    refresh_on_resolve: ClassVar[bool] = False
 
     # Identity. Set by dag.add() (and rehydrate) so a node knows where
     # it lives in the graph without needing the DAG to pass it in.

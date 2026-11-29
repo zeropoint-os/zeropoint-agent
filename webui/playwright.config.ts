@@ -1,22 +1,7 @@
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
 import { defineConfig, devices } from '@playwright/test';
 
-function configuredPort(name: string): string {
-    if (process.env[name]) return process.env[name]!;
-    const envPath = path.resolve(__dirname, '../.devcontainer/ports.env');
-    const values = Object.fromEntries(
-        readFileSync(envPath, 'utf8')
-            .split('\n')
-            .filter(Boolean)
-            .map(line => line.split('=', 2)),
-    );
-    if (!values[name]) throw new Error(`${name} is missing from ${envPath}`);
-    return values[name];
-}
-
-const agentPort = configuredPort('ZEROPOINT_WEBUI_TEST_PORT');
-const xdsPort = configuredPort('ZEROPOINT_TEST_XDS_PORT');
+const agentPort = process.env.ZEROPOINT_WEBUI_TEST_PORT || '2371';
+const xdsPort = process.env.ZEROPOINT_TEST_XDS_PORT || '2372';
 const baseURL = `http://127.0.0.1:${agentPort}`;
 
 /**

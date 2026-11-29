@@ -25,8 +25,15 @@ from zeropoint_agent.nodes.system.envoy import SystemEnvoy
 from zeropoint_agent.nodes.system.reboot import Reboot
 from zeropoint_agent.nodes.config.namespace import Namespace
 from zeropoint_agent.nodes.config.var import Var
-from zeropoint_agent.nodes.hw.disks import Disks
-from zeropoint_agent.nodes.hw.inventory import HardwareInventory
+from zeropoint_agent.nodes.hw.disks import DiskInventory
+from zeropoint_agent.nodes.hw.inventory import (
+    GpuInventory,
+    HardwareInventory,
+    NetworkInventory,
+    PciInventory,
+    SystemInventory,
+    UsbInventory,
+)
 from zeropoint_agent.resolve_engine import ResolveAlreadyActive, ResolveEngine
 from zeropoint_agent.sqlite_store import SQLiteGraphStore
 from zeropoint_agent.identity import load_or_create_identity
@@ -297,21 +304,15 @@ def create_app() -> FastAPI:
                     ),
                     (
                         "hardware/disks",
-                        Disks(),
+                        DiskInventory(),
                         ["hardware"],
                         "r--",
                     ),
-                    *(
-                        (
-                            f"hardware/{kind}s"
-                            if kind != "system"
-                            else "hardware/system",
-                            HardwareInventory(kind=kind),
-                            ["hardware"],
-                            "r--",
-                        )
-                        for kind in ("gpu", "network", "usb", "pci", "system")
-                    ),
+                    ("hardware/gpus", GpuInventory(), ["hardware"], "r--"),
+                    ("hardware/networks", NetworkInventory(), ["hardware"], "r--"),
+                    ("hardware/pcis", PciInventory(), ["hardware"], "r--"),
+                    ("hardware/system", SystemInventory(), ["hardware"], "r--"),
+                    ("hardware/usbs", UsbInventory(), ["hardware"], "r--"),
                     (
                         "settings/zp_arch",
                         Var(
@@ -372,7 +373,7 @@ def create_app() -> FastAPI:
             hardware_nodes = [
                 node_id
                 for node_id, entry in app.state.dag.nodes.items()
-                if isinstance(entry.node, (Disks, HardwareInventory))
+                if isinstance(entry.node, HardwareInventory)
             ]
             if not hardware_nodes:
                 return

@@ -10,8 +10,14 @@ from zeropoint_agent.graph_transaction import graph_transaction
 from zeropoint_agent.hw_probe import HWProbe
 from zeropoint_agent.nodes.config.namespace import Namespace
 from zeropoint_agent.nodes.config.var import Var
-from zeropoint_agent.nodes.hw.disks import Disks
-from zeropoint_agent.nodes.hw.inventory import HardwareInventory
+from zeropoint_agent.nodes.hw.disks import DiskInventory
+from zeropoint_agent.nodes.hw.inventory import (
+    GpuInventory,
+    NetworkInventory,
+    PciInventory,
+    SystemInventory,
+    UsbInventory,
+)
 from zeropoint_agent.nodes.system.docker import SystemDocker
 from zeropoint_agent.nodes.system.dockernetwork import DockerNetwork
 from zeropoint_agent.nodes.system.envoy import SystemEnvoy
@@ -30,6 +36,8 @@ def gpu_vendor() -> str:
         return "nvidia"
     if "amd" in names or "radeon" in names:
         return "amd"
+    if "intel" in names:
+        return "intel"
     return ""
 
 
@@ -51,18 +59,18 @@ def main() -> None:
             ("modules", Namespace(name="modules", description="Installed application modules."), [], "rw*", []),
             ("system", Namespace(name="system", description="Agent-managed system services and infrastructure."), [], "rw-", []),
             ("hardware", Namespace(name="hardware", description="Detected hardware and storage devices."), [], "rwd", []),
-            ("hardware/disks", Disks(), ["hardware"], "r--", ["system"]),
+            ("hardware/disks", DiskInventory(), ["hardware"], "r--", ["system"]),
+            ("hardware/gpus", GpuInventory(), ["hardware"], "r--", ["system"]),
+            ("hardware/networks", NetworkInventory(), ["hardware"], "r--", ["system"]),
+            ("hardware/pcis", PciInventory(), ["hardware"], "r--", ["system"]),
+            ("hardware/system", SystemInventory(), ["hardware"], "r--", ["system"]),
+            ("hardware/usbs", UsbInventory(), ["hardware"], "r--", ["system"]),
             ("system/docker", SystemDocker(), ["system"], "r--", ["system"]),
             ("system/zeropoint_network", DockerNetwork(name="zeropoint-network", driver="bridge"), ["system", "system/docker"], "r--", ["system"]),
             ("system/envoy", SystemEnvoy(xds_port=xds_port), ["system", "system/docker", "system/zeropoint_network"], "r--", ["system"]),
             ("settings/zp_arch", Var(name="zp_arch", value=architecture()), ["settings"], "r--", []),
             ("settings/zp_gpu_vendor", Var(name="zp_gpu_vendor", value=gpu_vendor()), ["settings"], "r--", []),
         ]
-        specs.extend(
-            (f"hardware/{kind}s" if kind != "system" else "hardware/system",
-             HardwareInventory(kind=kind), ["hardware"], "r--", ["system"])
-            for kind in ("gpu", "network", "usb", "pci", "system")
-        )
         specs.append((
             "modules/echo",
             Module(

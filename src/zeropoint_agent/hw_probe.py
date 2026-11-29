@@ -62,6 +62,10 @@ class GPU:
     memory_free: Optional[int] = None  # Free memory in bytes
     driver_version: Optional[str] = None  # Driver version (e.g. 535.104.05)
     compute_capability: Optional[str] = None  # Compute capability (e.g. 8.0) for NVIDIA
+    vendor: Optional[str] = None
+    pci_address: Optional[str] = None
+    device_id: Optional[str] = None
+    driver: Optional[str] = None
 
 
 class HWProbe:
@@ -378,7 +382,7 @@ class HWProbe:
     def get_gpus() -> List[GPU]:
         """Get all available GPUs.
         
-        Detects NVIDIA and AMD GPUs. Returns list of GPU objects.
+        Detects NVIDIA, AMD, and Intel GPUs. Returns list of GPU objects.
         """
         logger.debug("Starting GPU discovery")
         gpus = []
@@ -400,6 +404,14 @@ class HWProbe:
                 logger.info(f"Found {len(amd_gpus)} AMD GPUs")
         except Exception as e:
             logger.debug(f"AMD GPU detection failed: {e}")
+
+        try:
+            intel_gpus = HWProbe._get_intel_gpus()
+            gpus.extend(intel_gpus)
+            if intel_gpus:
+                logger.info(f"Found {len(intel_gpus)} Intel GPUs")
+        except Exception as e:
+            logger.debug(f"Intel GPU detection failed: {e}")
         
         logger.info(f"GPU discovery complete: found {len(gpus)} total GPUs")
         return gpus
@@ -493,3 +505,57 @@ class HWProbe:
             pass
         
         return gpus
+
+    @staticmethod
+    def _get_intel_gpus(
+        pci_root: Path = Path("/sys/bus/pci/devices"),
+        dri_root: Path = Path("/dev/dri"),
+        module_root: Path = Path("/sys/module"),
+    ) -> List[GPU]:
+        """Get Intel display devices from PCI sysfs and their DRI render nodes."""
+        gpus = []
+        by_path = dri_root / "by-path"
+        for pci_device in sorted(pci_root.glob("*")):
+            if HWProbe._read_text(pci_device / "vendor") != "0x8086":
+                continue
+            device_class = HWProbe._read_text(pci_device / "class")
+            if not device_class.startswith("0x03"):
+                continue
+            pci_address = pci_device.name
+            device_id = HWProbe._read_text(pci_device / "device")
+            driver = None
+            try:
+                driver = (pci_device / "driver").resolve().name
+            except OSError:
+                pass
+            render_link = by_path / f"pci-{pci_address}-render"
+            device = ""
+            if render_link.exists() or render_link.is_symlink():
+                try:
+                    device = str(render_link.resolve())
+                except OSError:
+                    pass
+            version = (
+                HWProbe._read_text(module_root / driver / "version")
+                if driver
+                else ""
+            )
+            gpus.append(GPU(
+                id=f"intel-{pci_address.replace(':', '_').replace('.', '_')}",
+                device=device,
+                name=f"Intel GPU {device_id or pci_address}",
+                memory_total=0,
+                driver_version=version or None,
+                vendor="intel",
+                pci_address=pci_address,
+                device_id=device_id,
+                driver=driver,
+            ))
+        return gpus
+
+    @staticmethod
+    def _read_text(path: Path) -> str:
+        try:
+            return path.read_text(encoding="utf-8").strip()
+        except OSError:
+            return ""

@@ -1,24 +1,27 @@
-"""Generic live hardware roots for non-storage device classes."""
+"""Hardware inventory base and concrete non-storage inventories."""
 
 from __future__ import annotations
 
+import hashlib
 import os
 import platform
+import re
+from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, ClassVar, Dict, Generic, Mapping, TypeVar
 
 from zeropoint_agent.hw_probe import HWProbe
 from zeropoint_agent.inode import INode, NodeResult, ResolveMode
 from zeropoint_agent.json_types import JsonValue
-from zeropoint_agent.nodes.hw.disks import _node_segment
+
+Detected = TypeVar("Detected")
 
 
-@dataclass
-class HardwareDeviceResult:
-    kind: str
-    stable_id: str
-    attributes: Dict[str, JsonValue] = field(default_factory=dict)
+def node_segment(value: str) -> str:
+    readable = re.sub(r"[^A-Za-z0-9_]+", "_", value).strip("_")
+    digest = hashlib.sha256(value.encode()).hexdigest()[:10]
+    return f"{readable[:64]}_{digest}" if readable else digest
 
 
 def _read(path: Path) -> str:
@@ -92,6 +95,10 @@ def _gpu_devices() -> Dict[str, Dict[str, Any]]:
             "memory_free": gpu.memory_free,
             "driver_version": gpu.driver_version,
             "compute_capability": gpu.compute_capability,
+            "vendor": gpu.vendor,
+            "pci_address": gpu.pci_address,
+            "device_id": gpu.device_id,
+            "driver": gpu.driver,
         }
         for gpu in HWProbe.get_gpus()
     }
@@ -114,13 +121,20 @@ def _system_devices() -> Dict[str, Dict[str, Any]]:
     }
 
 
-_PROBES = {
+_DEVICE_PROBES = {
     "gpu": _gpu_devices,
     "network": _network_devices,
     "usb": _usb_devices,
     "pci": _pci_devices,
     "system": _system_devices,
 }
+
+
+@dataclass
+class HardwareDeviceResult:
+    kind: str
+    stable_id: str
+    attributes: Dict[str, JsonValue] = field(default_factory=dict)
 
 
 @dataclass
@@ -136,7 +150,7 @@ class HardwareDevice(INode[None, HardwareDeviceResult]):
                 self.stable_id,
                 dict(self.attributes),
             ))
-        current = _PROBES[self.kind]().get(self.stable_id)
+        current = _DEVICE_PROBES[self.kind]().get(self.stable_id)
         if current is None:
             return NodeResult.failed(
                 f"{self.kind} hardware not found: {self.stable_id}"
@@ -150,7 +164,7 @@ class HardwareDevice(INode[None, HardwareDeviceResult]):
     def verify(self, mode: ResolveMode) -> NodeResult[HardwareDeviceResult]:
         if mode == ResolveMode.MOCK:
             return self.resolve(None, mode)
-        current = _PROBES[self.kind]().get(self.stable_id)
+        current = _DEVICE_PROBES[self.kind]().get(self.stable_id)
         if current is None:
             return NodeResult()
         return NodeResult.success(HardwareDeviceResult(
@@ -169,33 +183,36 @@ class HardwareInventoryResult:
     devices: Dict[str, str] = field(default_factory=dict)
 
 
-@dataclass
-class HardwareInventory(INode[None, HardwareInventoryResult]):
-    kind: str
+class HardwareInventory(INode[None, HardwareInventoryResult], ABC, Generic[Detected]):
+    refresh_on_resolve: ClassVar[bool] = True
+    kind: ClassVar[str]
+    device_tags: ClassVar[tuple[str, ...]] = ()
+
+    @abstractmethod
+    def probe(self) -> Mapping[str, Detected]:
+        """Return detected devices keyed by stable identity."""
+
+    @abstractmethod
+    def produce_device(
+        self,
+        result: NodeResult[HardwareInventoryResult],
+        stable_id: str,
+        detected: Detected,
+        node_id: str,
+    ) -> None:
+        """Add one detected device and any owned subtree to the result."""
 
     def resolve(
         self,
         input,
         mode: ResolveMode,
     ) -> NodeResult[HardwareInventoryResult]:
-        if self.kind not in _PROBES:
-            return NodeResult.failed(f"unknown hardware inventory kind: {self.kind}")
-        devices = {} if mode == ResolveMode.MOCK else _PROBES[self.kind]()
+        detected = {} if mode == ResolveMode.MOCK else self.probe()
         result = NodeResult.success(HardwareInventoryResult(kind=self.kind))
-        for stable_id, attributes in devices.items():
-            node_id = f"{self.id}/{_node_segment(stable_id)}"
+        for stable_id, value in detected.items():
+            node_id = f"{self.id}/{node_segment(stable_id)}"
             result.output.devices[stable_id] = node_id
-            result.produce(
-                node_id,
-                HardwareDevice(
-                    kind=self.kind,
-                    stable_id=stable_id,
-                    attributes=attributes,
-                ),
-                parents=[self.id],
-                perms="r--",
-                tags=["hardware", self.kind],
-            )
+            self.produce_device(result, stable_id, value, node_id)
         return result
 
     def verify(self, mode: ResolveMode) -> NodeResult[HardwareInventoryResult]:
@@ -203,3 +220,93 @@ class HardwareInventory(INode[None, HardwareInventoryResult]):
 
     def remove(self, mode: ResolveMode) -> NodeResult[HardwareInventoryResult]:
         return NodeResult.success()
+
+
+class FlatHardwareInventory(HardwareInventory[Dict[str, Any]], ABC):
+    def produce_device(
+        self,
+        result: NodeResult[HardwareInventoryResult],
+        stable_id: str,
+        detected: Dict[str, Any],
+        node_id: str,
+    ) -> None:
+        result.produce(
+            node_id,
+            HardwareDevice(
+                kind=self.kind,
+                stable_id=stable_id,
+                attributes=detected,
+            ),
+            parents=[self.id],
+            perms="r--",
+            tags=["hardware", *self.device_tags],
+        )
+
+
+@dataclass
+class GpuInventory(FlatHardwareInventory):
+    kind: ClassVar[str] = "gpu"
+    device_tags: ClassVar[tuple[str, ...]] = ("gpu",)
+
+    def probe(self) -> Mapping[str, Dict[str, Any]]:
+        return _gpu_devices()
+
+    def produce_device(
+        self,
+        result: NodeResult[HardwareInventoryResult],
+        stable_id: str,
+        detected: Dict[str, Any],
+        node_id: str,
+    ) -> None:
+        if detected.get("vendor") == "intel":
+            from zeropoint_agent.nodes.hw.intel_gpu import IntelGpu
+            node = IntelGpu(
+                stable_id=stable_id,
+                pci_address=str(detected.get("pci_address") or ""),
+                device_id=str(detected.get("device_id") or ""),
+            )
+            result.produce(
+                node_id,
+                node,
+                parents=[self.id],
+                perms="r--",
+                tags=["hardware", "gpu", "intel"],
+            )
+            return
+        super().produce_device(result, stable_id, detected, node_id)
+
+
+@dataclass
+class NetworkInventory(FlatHardwareInventory):
+    kind: ClassVar[str] = "network"
+    device_tags: ClassVar[tuple[str, ...]] = ("network",)
+
+    def probe(self) -> Mapping[str, Dict[str, Any]]:
+        return _network_devices()
+
+
+@dataclass
+class UsbInventory(FlatHardwareInventory):
+    kind: ClassVar[str] = "usb"
+    device_tags: ClassVar[tuple[str, ...]] = ("usb",)
+
+    def probe(self) -> Mapping[str, Dict[str, Any]]:
+        return _usb_devices()
+
+
+@dataclass
+class PciInventory(FlatHardwareInventory):
+    kind: ClassVar[str] = "pci"
+    device_tags: ClassVar[tuple[str, ...]] = ("pci",)
+
+    def probe(self) -> Mapping[str, Dict[str, Any]]:
+        return _pci_devices()
+
+
+@dataclass
+class SystemInventory(FlatHardwareInventory):
+    kind: ClassVar[str] = "system"
+    device_tags: ClassVar[tuple[str, ...]] = ("system",)
+
+    def probe(self) -> Mapping[str, Dict[str, Any]]:
+        return _system_devices()

@@ -1,60 +1,14 @@
 #!/usr/bin/env bash
 # Host-side devcontainer initializeCommand.
 #
-# Chooses a host-visible Agent/WebUI port and generates the ignored Compose
-# override used for host-specific worktree and NVIDIA settings.
+# Generates the host-specific Compose override for worktree and NVIDIA settings.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WS_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 OUT="$SCRIPT_DIR/docker-compose.worktree.yml"
 TEMPLATE="$SCRIPT_DIR/docker-compose.worktree.yml.in"
-PORTS_ENV="$SCRIPT_DIR/ports.env"
 GIT_PATH="$WS_DIR/.git"
-
-pick_port() {
-  local port excluded conflict
-  for port in 2370 2371 2372 2373 2374 2375 2376 2377 2378 2379; do
-    conflict=false
-    for excluded in "$@"; do
-      if [ "$port" = "$excluded" ]; then
-        conflict=true
-        break
-      fi
-    done
-    if [ "$conflict" = false ] \
-        && { ! command -v ss >/dev/null 2>&1 \
-             || ! ss -tln "sport = :$port" 2>/dev/null | grep -q LISTEN; }; then
-      echo "$port"
-      return
-    fi
-  done
-
-  while true; do
-    port="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
-    conflict=false
-    for excluded in "$@"; do
-      if [ "$port" = "$excluded" ]; then
-        conflict=true
-        break
-      fi
-    done
-    if [ "$conflict" = false ]; then
-      echo "$port"
-      return
-    fi
-  done
-}
-
-agent_port="$(pick_port)"
-webui_test_port="$(pick_port "$agent_port")"
-test_xds_port="$(pick_port "$agent_port" "$webui_test_port")"
-cat > "$PORTS_ENV" <<EOF
-ZEROPOINT_AGENT_PORT=$agent_port
-ZEROPOINT_WEBUI_TEST_PORT=$webui_test_port
-ZEROPOINT_TEST_XDS_PORT=$test_xds_port
-EOF
-echo "[init] Agent/WebUI port: $agent_port; test Agent port: $webui_test_port; test xDS port: $test_xds_port (written to .devcontainer/ports.env)"
 
 main_git=""
 if [ -f "$GIT_PATH" ]; then

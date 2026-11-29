@@ -15,13 +15,15 @@
 			"version": "22"
 		},
 		"ghcr.io/nils-geistmann/devcontainers-features/create-remote-user:0": {
-			"passwordLessSudo": true
+			"passwordLessSudo": true,
+			"additionalGroups": "docker"
 		}
 	},
 	"customizations": {
 		"vscode": {
 			"settings": {
-				"terminal.integrated.defaultProfile.linux": "bash"
+				"terminal.integrated.defaultProfile.linux": "bash",
+				"remote.autoForwardPorts": false
 			},
 			"extensions": [
 				"ms-python.python",
@@ -31,10 +33,17 @@
 			]
 		}
 	},
+	"otherPortsAttributes": {
+		"onAutoForward": "ignore"
+	},
 	"postCreateCommand": "pip install -e '.[api-generation]' && cd webui && npm ci --no-audit --no-fund && npm run generate:api && npx playwright install --with-deps chromium",
 	"postStartCommand": "bash .devcontainer/postStartCommand.sh",
 	"containerEnv": {
 		"ZP_MODULE_STORAGE": "${containerWorkspaceFolder}/modules",
-		"ZEROPOINT_MODE": "live"
+		"ZEROPOINT_MODE": "live",
+		"ZEROPOINT_AGENT_PORT": "2370",
+		"ZEROPOINT_WEBUI_PORT": "3030",
+		"ZEROPOINT_WEBUI_TEST_PORT": "2371",
+		"ZEROPOINT_TEST_XDS_PORT": "2372"
 	}
 }

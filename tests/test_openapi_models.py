@@ -5,6 +5,7 @@ from __future__ import annotations
 import unittest
 
 from zeropoint_agent.handlers import NODE_REGISTRY
+from zeropoint_agent.nodes.hw.inventory import HardwareInventory
 from zeropoint_agent.server import create_app
 
 
@@ -42,6 +43,26 @@ class OpenAPIGraphModelTests(unittest.TestCase):
                 component["properties"]["type"]["const"],
                 short_name,
             )
+
+    def test_hardware_inventory_api_uses_concrete_root_types(self):
+        inventory_types = {
+            name: node_type
+            for name, node_type in NODE_REGISTRY.items()
+            if issubclass(node_type, HardwareInventory)
+        }
+        self.assertEqual(
+            set(inventory_types),
+            {
+                "disk_inventory",
+                "gpu_inventory",
+                "network_inventory",
+                "pci_inventory",
+                "system_inventory",
+                "usb_inventory",
+            },
+        )
+        self.assertNotIn("hardware_inventory", NODE_REGISTRY)
+        self.assertNotIn("disks", NODE_REGISTRY)
 
     def test_generic_subclasses_resolve_concrete_config_types(self):
         directory_value = self.components["DirectoryVarConfig"]["properties"][

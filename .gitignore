@@ -234,4 +234,3 @@ envoy/
 # Generated per-checkout by devcontainer tooling.
 .devcontainer/docker-compose.worktree.yml
 .devcontainer/devcontainer-lock.json
-.devcontainer/ports.env
