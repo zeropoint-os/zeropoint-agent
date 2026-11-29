@@ -82,8 +82,10 @@ class IntelGpuTests(unittest.TestCase):
         )
         self.assertEqual(produced.config["stable_id"], gpu.id)
         self.assertEqual(produced.config["pci_address"], gpu.pci_address)
+        self.assertEqual(produced.config["name"], "")
 
-    def test_intel_node_reports_current_driver_state(self):
+    @patch("zeropoint_agent.nodes.hw.intel_gpu.subprocess.run")
+    def test_intel_node_reports_current_driver_state(self, run):
         gpu = GPU(
             id="intel-0000_00_02_0",
             device="/dev/dri/renderD128",
@@ -99,9 +101,18 @@ class IntelGpuTests(unittest.TestCase):
             pci_address=gpu.pci_address,
             device_id=gpu.device_id,
         )
+        run.return_value.returncode = 0
+        run.return_value.stdout = (
+            "00:02.0 VGA compatible controller: Intel Corporation "
+            "Raptor Lake-P [Iris Xe Graphics] (rev 04)\n"
+        )
         with patch.object(HWProbe, "_get_intel_gpus", return_value=[gpu]):
             result = node.resolve(None, ResolveMode.LIVE)
 
+        self.assertEqual(
+            result.output.name,
+            "Intel Corporation Raptor Lake-P [Iris Xe Graphics] (rev 04)",
+        )
         self.assertEqual(result.output.driver, "i915")
         self.assertEqual(result.output.device, "/dev/dri/renderD128")
 

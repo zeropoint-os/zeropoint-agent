@@ -6,7 +6,13 @@ from dataclasses import asdict, dataclass, field
 from typing import Dict, List, Optional
 
 from zeropoint_agent.hw_probe import HWProbe
-from zeropoint_agent.inode import INode, NodeResult, ResolveMode, SystemdUnit
+from zeropoint_agent.inode import (
+    INode,
+    NodeResult,
+    ResolveMode,
+    SystemdUnit,
+    friendly_name,
+)
 from zeropoint_agent.nodes._systemd import AGENT_BIN
 from zeropoint_agent.nodes.hw import _ops
 from zeropoint_agent.nodes.hw._graph import field as output_field, own_output
@@ -28,12 +34,17 @@ class PartitionResult:
 
 
 @dataclass
+@friendly_name("display_name")
 class Partition(INode[DiskResult, PartitionResult]):
     number: int
     size_mb: int
     type: str = "83"
     label: Optional[str] = None
     stable_id: Optional[str] = None
+
+    @property
+    def display_name(self) -> str:
+        return self.label or f"partition {self.number}"
 
     def _stable_id(self) -> str:
         return (

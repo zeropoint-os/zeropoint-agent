@@ -24,6 +24,7 @@ class DiskInventory(HardwareInventory[DetectedDisk]):
     """Enumerates disks and produces their storage subtrees."""
 
     kind: ClassVar[str] = "disk"
+    display_name: ClassVar[str] = "disks"
     device_tags: ClassVar[tuple[str, ...]] = ("disk",)
 
     def probe(self) -> Mapping[str, DetectedDisk]:
@@ -38,7 +39,7 @@ class DiskInventory(HardwareInventory[DetectedDisk]):
     ) -> None:
         result.produce(
             node_id,
-            Disk(stable_id=stable_id),
+            Disk(stable_id=stable_id, name=detected.name),
             parents=[self.id],
             perms="r--",
             tags=["hardware", "disk"],

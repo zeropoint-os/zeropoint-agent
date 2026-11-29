@@ -55,6 +55,14 @@ def default_property(name: str):
     return decorate
 
 
+def friendly_name(name: str):
+    """Mark one existing resource property as the node's display name."""
+    def decorate(node_type: NodeType) -> NodeType:
+        node_type.friendly_name_property = name
+        return node_type
+    return decorate
+
+
 class ResolveMode(Enum):
     """How to execute the graph."""
     LIVE = "live"
@@ -281,6 +289,7 @@ class INode(ABC, Generic[I, O]):
     # this to an init field.
     default_perms: ClassVar[str] = "***"
     default_property: ClassVar[Optional[str]] = None
+    friendly_name_property: ClassVar[Optional[str]] = None
     refresh_on_resolve: ClassVar[bool] = False
 
     # Identity. Set by dag.add() (and rehydrate) so a node knows where

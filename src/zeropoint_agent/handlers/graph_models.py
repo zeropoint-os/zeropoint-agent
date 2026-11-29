@@ -30,6 +30,8 @@ class GraphNodeBase(BaseModel):
     children: List[str]
     links: List[str]
     default_property: Optional[str] = None
+    friendly_name_property: Optional[str] = None
+    friendly_name: Optional[str] = None
     error: Optional[str]
     path: Optional[str]
     perms: str

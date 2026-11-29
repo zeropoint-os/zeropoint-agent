@@ -99,6 +99,22 @@ def node_relationships(dag) -> Dict[str, Dict[str, List[str]]]:
     return relationships
 
 
+def _friendly_name(entry) -> Optional[str]:
+    property_name = entry.node.friendly_name_property
+    if not property_name:
+        return None
+    value = getattr(entry.node, property_name, None)
+    if value is None and entry.output is not None:
+        if isinstance(entry.output, dict):
+            value = entry.output.get(property_name)
+        else:
+            value = getattr(entry.output, property_name, None)
+    if value is None or isinstance(value, (dict, list, tuple, set)):
+        return None
+    rendered = str(value).strip()
+    return rendered or None
+
+
 def node_to_dict(nid: str, entry, dag=None, relationships=None) -> dict:
     """Convert a node entry to a JSON-friendly dict.
 
@@ -122,6 +138,8 @@ def node_to_dict(nid: str, entry, dag=None, relationships=None) -> dict:
             if entry.default_property is not None
             else entry.node.default_property
         ),
+        "friendly_name_property": entry.node.friendly_name_property,
+        "friendly_name": _friendly_name(entry),
     }
     if dag is not None:
         relation_values = (relationships or node_relationships(dag))[nid]

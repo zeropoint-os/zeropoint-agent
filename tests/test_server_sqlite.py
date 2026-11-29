@@ -161,6 +161,53 @@ class ServerSQLiteTests(unittest.TestCase):
             node = client.get("/api/graph/nodes/hardware").json()
             self.assertEqual(node["default_property"], "links")
 
+    def test_friendly_name_uses_declared_property_and_is_optional(self):
+        with self.client() as client:
+            created = client.post("/api/graph/nodes", json={
+                "id": "hardware/disks/verbatim",
+                "type": "disk",
+                "config": {
+                    "stable_id": "usb-Verbatim_STORE_N_GO",
+                    "name": "Verbatim STORE N GO",
+                },
+                "perms": "r--",
+            })
+            self.assertEqual(created.status_code, 200, created.text)
+            disk = client.get(
+                "/api/graph/nodes/hardware/disks/verbatim"
+            ).json()
+            self.assertEqual(disk["friendly_name_property"], "name")
+            self.assertEqual(disk["friendly_name"], "Verbatim STORE N GO")
+
+            partition = client.post("/api/graph/nodes", json={
+                "id": "hardware/disks/verbatim/partition_1",
+                "type": "partition",
+                "config": {
+                    "number": 1,
+                    "size_mb": 1024,
+                    "stable_id": "usb-Verbatim_STORE_N_GO-part1",
+                },
+                "parents": ["hardware/disks/verbatim"],
+                "perms": "rwd",
+            })
+            self.assertEqual(partition.status_code, 200, partition.text)
+            part = client.get(
+                "/api/graph/nodes/hardware/disks/verbatim/partition_1"
+            ).json()
+            self.assertEqual(part["friendly_name_property"], "display_name")
+            self.assertEqual(part["friendly_name"], "partition 1")
+
+            namespace = client.post("/api/graph/nodes", json={
+                "id": "plain",
+                "type": "namespace",
+                "config": {"name": "plain"},
+                "perms": "rwd",
+            })
+            self.assertEqual(namespace.status_code, 200, namespace.text)
+            plain = client.get("/api/graph/nodes/plain").json()
+            self.assertIsNone(plain["friendly_name_property"])
+            self.assertIsNone(plain["friendly_name"])
+
     def test_reboot_is_top_level_and_uses_current_resolve(self):
         with self.client(seed=True) as client:
             response = client.post("/api/reboot")

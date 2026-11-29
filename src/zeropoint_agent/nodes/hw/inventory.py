@@ -12,7 +12,13 @@ from pathlib import Path
 from typing import Any, ClassVar, Dict, Generic, Mapping, TypeVar
 
 from zeropoint_agent.hw_probe import HWProbe
-from zeropoint_agent.inode import INode, NodeResult, ResolveMode, default_property
+from zeropoint_agent.inode import (
+    INode,
+    NodeResult,
+    ResolveMode,
+    default_property,
+    friendly_name,
+)
 from zeropoint_agent.json_types import JsonValue
 
 Detected = TypeVar("Detected")
@@ -138,9 +144,11 @@ class HardwareDeviceResult:
 
 
 @dataclass
+@friendly_name("name")
 class HardwareDevice(INode[None, HardwareDeviceResult]):
     kind: str
     stable_id: str
+    name: str = ""
     attributes: Dict[str, JsonValue] = field(default_factory=dict)
 
     def resolve(self, input, mode: ResolveMode) -> NodeResult[HardwareDeviceResult]:
@@ -183,10 +191,12 @@ class HardwareInventoryResult:
     devices: Dict[str, str] = field(default_factory=dict)
 
 
+@friendly_name("display_name")
 @default_property("children")
 class HardwareInventory(INode[None, HardwareInventoryResult], ABC, Generic[Detected]):
     refresh_on_resolve: ClassVar[bool] = True
     kind: ClassVar[str]
+    display_name: ClassVar[str]
     device_tags: ClassVar[tuple[str, ...]] = ()
 
     @abstractmethod
@@ -236,6 +246,7 @@ class FlatHardwareInventory(HardwareInventory[Dict[str, Any]], ABC):
             HardwareDevice(
                 kind=self.kind,
                 stable_id=stable_id,
+                name=self.device_name(detected),
                 attributes=detected,
             ),
             parents=[self.id],
@@ -243,10 +254,23 @@ class FlatHardwareInventory(HardwareInventory[Dict[str, Any]], ABC):
             tags=["hardware", *self.device_tags],
         )
 
+    def device_name(self, detected: Dict[str, Any]) -> str:
+        name = str(detected.get("name") or "").strip()
+        if name:
+            return name
+        if self.kind == "usb":
+            return " ".join(
+                str(detected.get(field) or "").strip()
+                for field in ("manufacturer", "product")
+                if str(detected.get(field) or "").strip()
+            )
+        return ""
+
 
 @dataclass
 class GpuInventory(FlatHardwareInventory):
     kind: ClassVar[str] = "gpu"
+    display_name: ClassVar[str] = "gpus"
     device_tags: ClassVar[tuple[str, ...]] = ("gpu",)
 
     def probe(self) -> Mapping[str, Dict[str, Any]]:
@@ -280,6 +304,7 @@ class GpuInventory(FlatHardwareInventory):
 @dataclass
 class NetworkInventory(FlatHardwareInventory):
     kind: ClassVar[str] = "network"
+    display_name: ClassVar[str] = "networks"
     device_tags: ClassVar[tuple[str, ...]] = ("network",)
 
     def probe(self) -> Mapping[str, Dict[str, Any]]:
@@ -289,6 +314,7 @@ class NetworkInventory(FlatHardwareInventory):
 @dataclass
 class UsbInventory(FlatHardwareInventory):
     kind: ClassVar[str] = "usb"
+    display_name: ClassVar[str] = "usbs"
     device_tags: ClassVar[tuple[str, ...]] = ("usb",)
 
     def probe(self) -> Mapping[str, Dict[str, Any]]:
@@ -298,6 +324,7 @@ class UsbInventory(FlatHardwareInventory):
 @dataclass
 class PciInventory(FlatHardwareInventory):
     kind: ClassVar[str] = "pci"
+    display_name: ClassVar[str] = "pcis"
     device_tags: ClassVar[tuple[str, ...]] = ("pci",)
 
     def probe(self) -> Mapping[str, Dict[str, Any]]:
@@ -307,6 +334,7 @@ class PciInventory(FlatHardwareInventory):
 @dataclass
 class SystemInventory(FlatHardwareInventory):
     kind: ClassVar[str] = "system"
+    display_name: ClassVar[str] = "system"
     device_tags: ClassVar[tuple[str, ...]] = ("system",)
 
     def probe(self) -> Mapping[str, Dict[str, Any]]:

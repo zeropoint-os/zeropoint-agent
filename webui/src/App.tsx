@@ -5,7 +5,7 @@ import type { NodeTypeSchema } from './nodeSchemas';
 import { fetchNodeTypes } from './nodeSchemas';
 import { NodeDetail } from './NodeDetail';
 import { NewNodePage } from './NewNodePage';
-import { Tile } from './Tile';
+import { Tile, displayName } from './Tile';
 
 function childrenMap(edges: DagEdge[]): Map<string, string[]> {
     const m = new Map<string, string[]>();
@@ -22,6 +22,12 @@ function findRoots(nodes: DagNode[], edges: DagEdge[]): string[] {
     return nodes.filter(n => !hasParent.has(n.id)).map(n => n.id);
 }
 
+function ownershipPath(id: string | null): string[] {
+    if (!id) return [];
+    const segments = id.split('/');
+    return segments.map((_, index) => segments.slice(0, index + 1).join('/'));
+}
+
 export function App() {
     const [nodes, setNodes] = useState<DagNode[]>([]);
     const [edges, setEdges] = useState<DagEdge[]>([]);
@@ -32,9 +38,8 @@ export function App() {
         return window.matchMedia('(prefers-color-scheme: dark)').matches;
     });
 
-    // Navigation stack — the path the user actually walked through. This is
-    // the source of truth for the breadcrumb. It is NOT derived from edges
-    // (which would pick arbitrary parents when a node has multiple).
+    // Canonical ownership path derived from the node id. Graph edges can
+    // include additional links and therefore are not suitable for breadcrumbs.
     const getHashId = (): string | null => {
         const hash = window.location.hash.replace(/^#\/?/, '');
         return hash || null;
@@ -59,7 +64,7 @@ export function App() {
         const id = getHashId();
         // _new/... is a transient route — it doesn't go on the nav stack.
         if (parseNewRoute(id) !== null) return [];
-        return id ? [id] : [];
+        return ownershipPath(id);
     });
     const currentId = navStack.length > 0 ? navStack[navStack.length - 1] : null;
     const [newRoute, setNewRoute] = useState<{ parent: string; type: string } | null>(
@@ -103,34 +108,17 @@ export function App() {
                 // cancelling returns the user to their previous node.
                 return;
             }
-            setNavStack(stack => {
-                if (id === null) return [];
-                // If the id is already in the stack, slice to it (back navigation).
-                const idx = stack.indexOf(id);
-                if (idx >= 0) return stack.slice(0, idx + 1);
-                // Otherwise treat as a deep link — start a fresh stack with just this id.
-                return [id];
-            });
+            setNavStack(ownershipPath(id));
         };
         window.addEventListener('hashchange', onHashChange);
         return () => window.removeEventListener('hashchange', onHashChange);
     }, []);
 
-    // Navigate forward (push) or back (slice). Updates hash; hashchange
-    // listener keeps the stack in sync.
+    // Navigate to a canonical ownership path. Updates hash; the hashchange
+    // listener applies the same normalization for back/forward and deep links.
     const navigate = (id: string | null) => {
-        setNavStack(stack => {
-            let next: string[];
-            if (id === null) {
-                next = [];
-            } else {
-                const idx = stack.indexOf(id);
-                if (idx >= 0) {
-                    next = stack.slice(0, idx + 1);
-                } else {
-                    next = [...stack, id];
-                }
-            }
+        setNavStack(() => {
+            const next = ownershipPath(id);
             // Keep hash in sync.
             const newHash = next.length > 0 ? `/${next[next.length - 1]}` : '/';
             if (window.location.hash !== `#${newHash}`) {
@@ -168,7 +156,7 @@ export function App() {
     const current = currentId ? nodeMap.get(currentId) || null : null;
     const isHome = currentId === null;
 
-    // Pivot path = the user's navigation stack (no graph traversal).
+    // Pivot path = canonical node ownership path (no graph-edge traversal).
     const pivotPath = navStack;
 
     // Siblings at current level — children of the previous navigation step
@@ -217,8 +205,8 @@ export function App() {
                 {Object.entries(statusSummary).map(([s, c]) => `${c} ${s.replace('_', ' ')}`).join(' · ')}
             </div>
 
-            {/* Pivot — the user's navigation stack (push on click-into,
-                slice on click-on-crumb). Not derived from the graph. */}
+            {/* Pivot — canonical ownership path plus same-level siblings.
+                Additional graph links never become breadcrumb ancestors. */}
             <div class="pivot">
                 <button
                     class={`pivot-tab ${isHome ? 'active' : ''}`}
@@ -226,10 +214,10 @@ export function App() {
                 >
                     home
                 </button>
-                {pivotPath.map((id, i) => {
-                    const prev = i > 0 ? pivotPath[i - 1] : null;
-                    const label = prev && id.startsWith(prev + '/')
-                        ? id.slice(prev.length + 1)
+                {pivotPath.map(id => {
+                    const node = nodeMap.get(id);
+                    const label = node
+                        ? displayName(node)
                         : id;
                     return (
                         <button
@@ -245,8 +233,9 @@ export function App() {
                 {!isHome && siblings
                     .filter(id => id !== currentId && !pivotPath.includes(id))
                     .map(id => {
-                        const label = previousId && id.startsWith(previousId + '/')
-                            ? id.slice(previousId.length + 1)
+                        const node = nodeMap.get(id);
+                        const label = node
+                            ? displayName(node)
                             : id;
                         return (
                             <button

@@ -82,6 +82,36 @@ class OpenAPIGraphModelTests(unittest.TestCase):
         self.assertIn("default_property", namespace_create["properties"])
         self.assertIn("default_property", namespace_update["properties"])
 
+    def test_friendly_name_metadata_is_type_level_and_optional(self):
+        self.assertEqual(NODE_REGISTRY["disk"].friendly_name_property, "name")
+        self.assertEqual(NODE_REGISTRY["module"].friendly_name_property, "name")
+        self.assertEqual(
+            NODE_REGISTRY["partition"].friendly_name_property,
+            "display_name",
+        )
+        self.assertEqual(
+            NODE_REGISTRY["disk_inventory"].friendly_name_property,
+            "display_name",
+        )
+        self.assertEqual(
+            NODE_REGISTRY["hardware_device"].friendly_name_property,
+            "name",
+        )
+        self.assertEqual(
+            NODE_REGISTRY["intel_gpu"].friendly_name_property,
+            "resolved_name",
+        )
+        self.assertIsNone(NODE_REGISTRY["namespace"].friendly_name_property)
+
+        disk_resource = self.components["DiskResource"]["properties"]
+        self.assertIn("friendly_name_property", disk_resource)
+        self.assertIn("friendly_name", disk_resource)
+
+        namespace_create = self.components["NamespaceCreateRequest"]
+        namespace_update = self.components["NamespaceUpdateRequest"]
+        self.assertNotIn("friendly_name", namespace_create["properties"])
+        self.assertNotIn("friendly_name", namespace_update["properties"])
+
     def test_generic_subclasses_resolve_concrete_config_types(self):
         directory_value = self.components["DirectoryVarConfig"]["properties"][
             "value"

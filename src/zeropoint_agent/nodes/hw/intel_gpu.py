@@ -1,10 +1,11 @@
 """IntelGpu — one Intel display device discovered from PCI and DRI state."""
 
+import subprocess
 from dataclasses import dataclass
 from typing import Optional
 
 from zeropoint_agent.hw_probe import GPU, HWProbe
-from zeropoint_agent.inode import INode, NodeResult, ResolveMode
+from zeropoint_agent.inode import INode, NodeResult, ResolveMode, friendly_name
 
 
 @dataclass
@@ -20,10 +21,12 @@ class IntelGpuResult:
 
 
 @dataclass
+@friendly_name("resolved_name")
 class IntelGpu(INode[None, IntelGpuResult]):
     stable_id: str
     pci_address: str
     device_id: str
+    name: str = ""
 
     def _current(self) -> Optional[GPU]:
         return next(
@@ -34,11 +37,27 @@ class IntelGpu(INode[None, IntelGpuResult]):
             None,
         )
 
-    @staticmethod
-    def _result(gpu: GPU) -> IntelGpuResult:
+    @property
+    def resolved_name(self) -> str:
+        try:
+            result = subprocess.run(
+                ["lspci", "-s", self.pci_address],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+        except (FileNotFoundError, subprocess.TimeoutExpired):
+            result = None
+        if result is not None and result.returncode == 0:
+            _, separator, description = result.stdout.strip().partition(": ")
+            if separator and description:
+                return description
+        return self.name or f"Intel GPU {self.device_id or self.pci_address}"
+
+    def _result(self, gpu: GPU) -> IntelGpuResult:
         return IntelGpuResult(
             stable_id=gpu.id,
-            name=gpu.name,
+            name=self.resolved_name,
             device=gpu.device,
             pci_address=gpu.pci_address or "",
             device_id=gpu.device_id or "",

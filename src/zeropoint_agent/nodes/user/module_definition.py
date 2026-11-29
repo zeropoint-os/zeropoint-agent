@@ -11,6 +11,7 @@ from zeropoint_agent.inode import (
     NodeStatus,
     ResolveMode,
     default_property,
+    friendly_name,
 )
 from zeropoint_agent.module_installer import build_module_child_plan
 from zeropoint_agent.nodes.config.namespace import (
@@ -23,6 +24,7 @@ from zeropoint_agent.nodes.config.var import Var
 logger = logging.getLogger(__name__)
 
 
+@friendly_name("name")
 @default_property("children")
 @dataclass
 class Module(Namespace):

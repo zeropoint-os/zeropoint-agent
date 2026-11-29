@@ -56,6 +56,19 @@ test.beforeEach(async ({ page, request }) => {
     await page.goto('/');
 });
 
+test('deep links and sibling pivots preserve canonical ownership hierarchy', async ({ page }) => {
+    await page.goto('/#/system/docker');
+
+    let pivots = await page.locator('.pivot-tab').allTextContents();
+    expect(pivots.slice(0, 3)).toEqual(['home', 'system', 'docker']);
+
+    await page.locator('.pivot-tab', { hasText: /^envoy$/ }).click();
+    await expect(page).toHaveURL(/system\/envoy/);
+
+    pivots = await page.locator('.pivot-tab').allTextContents();
+    expect(pivots.slice(0, 3)).toEqual(['home', 'system', 'envoy']);
+});
+
 test('+add → fill form → save lands on the new node, inputs survive polling', async ({ page }) => {
     // Navigate into `settings` — Tile is a div, locate by its text.
     await page.locator('.tile', { hasText: 'settings' }).first().click();

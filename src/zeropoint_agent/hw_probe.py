@@ -42,6 +42,7 @@ class Disk:
     id: str  # Stable ID basename from /dev/disk/by-id/ (e.g. ata-QEMU_HARDDISK_QM00001)
     device: str  # /dev/sda, /dev/nvme0n1, etc.
     size: int  # bytes
+    name: str = ""
     free: Optional[int] = None  # Unallocated free space in bytes
     sector_size: int = 512  # bytes
     partitions: List[Partition] = field(default_factory=list)
@@ -91,7 +92,7 @@ class HWProbe:
                 [
                     "lsblk", "-J", "-b", "-o",
                     "NAME,PATH,SIZE,TYPE,FSTYPE,UUID,LABEL,PARTUUID,"
-                    "PARTTYPE,MOUNTPOINTS,LOG-SEC,RO,RM",
+                    "PARTTYPE,MOUNTPOINTS,LOG-SEC,RO,RM,VENDOR,MODEL,SERIAL",
                 ],
                 capture_output=True,
                 text=True,
@@ -118,11 +119,14 @@ class HWProbe:
                 stable_id = disk_id_map.get(device_name, device_name)
                 # Extract basename from /dev/disk/by-id/ path
                 id_basename = stable_id.split("/")[-1] if stable_id.startswith("/") else stable_id
+                vendor = str(dev.get("vendor") or "").strip()
+                model = str(dev.get("model") or "").strip()
                 
                 disk = Disk(
                     id=id_basename,
                     device=device_name,
                     size=int(dev.get("size", 0)),
+                    name=" ".join(value for value in (vendor, model) if value),
                     sector_size=int(dev.get("log-sec") or 512),
                     removable=bool(dev.get("rm")),
                     read_only=bool(dev.get("ro")),

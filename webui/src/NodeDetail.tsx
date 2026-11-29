@@ -11,6 +11,7 @@ import type { NodeTypeSchema } from './nodeSchemas';
 import { PropertyInspector } from './PropertyInspector';
 import { TypePicker } from './TypePicker';
 import { VarPicker } from './VarPicker';
+import { displayName } from './Tile';
 
 interface Props {
     node: DagNode;
@@ -35,7 +36,6 @@ export function NodeDetail({
         .filter(Boolean) as DagNode[];
 
     const lastSlash = node.id.lastIndexOf('/');
-    const leaf = lastSlash >= 0 ? node.id.slice(lastSlash + 1) : node.id;
     const parentPath = lastSlash >= 0 ? node.id.slice(0, lastSlash) : '';
 
     const effPerms = node.effective_perms || '';
@@ -228,7 +228,7 @@ export function NodeDetail({
     return (
         <div class="detail">
             <div class="detail-header">
-                <div class="detail-name">{leaf}</div>
+                <div class="detail-name">{displayName(node)}</div>
             </div>
             <div class="detail-type">
                 {parentPath && <span style="opacity: 0.6;">{parentPath} · </span>}
