@@ -327,6 +327,7 @@ def build_module_child_plan(
             node_id,
             Var(name=var.name, value=value),
             parents=[namespace_id],
+            perms="rw-",
             tags=["input"],
         ))
         var_parent_ids.append(node_id)
@@ -342,6 +343,7 @@ def build_module_child_plan(
         terraform_id,
         Terraform(source=source),
         parents=[namespace_id, *var_parent_ids],
+        perms="r--",
         tags=["terraform"],
     ))
 

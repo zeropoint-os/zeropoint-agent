@@ -6,6 +6,7 @@ import { fetchNodeTypes } from './nodeSchemas';
 import { NodeDetail } from './NodeDetail';
 import { NewNodePage } from './NewNodePage';
 import { Tile, displayName } from './Tile';
+import { getNodeCreator } from './nodeTypes/registry';
 
 function childrenMap(edges: DagEdge[]): Map<string, string[]> {
     const m = new Map<string, string[]>();
@@ -320,8 +321,9 @@ function NewNodeRouteView({ route, schemas, onLoad }: {
             </div>
         );
     }
+    const Creator = getNodeCreator(schema.type) ?? NewNodePage;
     return (
-        <NewNodePage
+        <Creator
             parentId={route.parent}
             schema={schema}
             onCancel={() => {

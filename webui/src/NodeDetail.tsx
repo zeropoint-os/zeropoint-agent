@@ -152,6 +152,16 @@ export function NodeDetail({
         setPickerOpen(false);
         window.location.hash = `#/_new/${node.id}/${typeName}`;
     };
+    const onAddChild = () => {
+        const choices = Array.isArray(creatableChildTypes)
+            ? creatableChildTypes.map(String)
+            : Object.keys(pickerSchemas);
+        if (choices.length === 1) {
+            onPickType(choices[0]);
+            return;
+        }
+        setPickerOpen(true);
+    };
 
     // --- Var linking picker (only on Var-family nodes) ---------------
     const [varPickerOpen, setVarPickerOpen] = useState(false);
@@ -272,7 +282,7 @@ export function NodeDetail({
                 onLink={() => setVarPickerOpen(true)}
                 onUnlink={onUnlinkSelf}
                 onNavigateTo={onNavigate}
-                onAddChild={canAddChildren ? () => setPickerOpen(true) : undefined}
+                onAddChild={canAddChildren ? onAddChild : undefined}
             />
 
             <div class="actions">

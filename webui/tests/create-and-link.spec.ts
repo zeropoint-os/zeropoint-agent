@@ -35,10 +35,14 @@ async function seedVar(api: APIRequestContext, id: string, value: string) {
     }
 }
 
-async function deleteIfPresent(api: APIRequestContext, id: string) {
+async function deleteIfPresent(
+    api: APIRequestContext,
+    id: string,
+    type = 'var',
+) {
     // Test nodes may have been created with default perms (rw-) and
     // therefore not be deletable. Make them deletable first.
-    await api.put(`/api/graph/nodes/${id}`, { data: { type: 'var', perms: 'rwd' } });
+    await api.put(`/api/graph/nodes/${id}`, { data: { type, perms: 'rwd' } });
     const response = await api.delete(`/api/graph/nodes/${id}`);
     if (response.status() === 404) return;
     if (!response.ok()) {
@@ -53,6 +57,16 @@ test.beforeEach(async ({ page, request }) => {
     await deleteIfPresent(request, 'settings/test_var');
     await deleteIfPresent(request, 'settings/source_var');
     await deleteIfPresent(request, 'settings/target_var');
+    await deleteIfPresent(
+        request,
+        'settings/creator_test_namespace',
+        'namespace',
+    );
+    await deleteIfPresent(
+        request,
+        'modules/creator_test_module',
+        'module',
+    );
     await page.goto('/');
 });
 
@@ -73,11 +87,9 @@ test('namespace add picker respects creatable child type policy', async ({ page 
     await page.goto('/#/modules');
     await page.locator('.tile-add').click();
 
-    await expect(page.locator('.type-picker-row')).toHaveCount(1);
-    await expect(page.locator('.type-picker-row')).toHaveAttribute(
-        'data-type',
-        'module',
-    );
+    await expect(page).toHaveURL(/_new\/modules\/module/);
+    await expect(page.locator('[data-creator="module"]')).toBeVisible();
+    await expect(page.locator('.modal')).toHaveCount(0);
 });
 
 test('settings may create only namespaces and vars', async ({ page }) => {
@@ -88,6 +100,59 @@ test('settings may create only namespaces and vars', async ({ page }) => {
         rows.map(row => row.getAttribute('data-type')),
     );
     expect(types).toEqual(['namespace', 'var']);
+});
+
+test('decorated node types use custom frontend creators', async ({ page }) => {
+    await page.goto('/#/settings');
+    await page.locator('.tile-add').click();
+    await page.locator('.type-picker-row[data-type="namespace"]').click();
+    await expect(page.locator('[data-creator="namespace"]')).toBeVisible();
+
+    await page.goto('/#/modules');
+    await page.locator('.tile-add').click();
+    await expect(page.locator('[data-creator="module"]')).toBeVisible();
+});
+
+test('custom creators submit ordinary typed node requests', async ({
+    page, request,
+}) => {
+    await page.goto('/#/_new/settings/namespace');
+    await page.locator('[data-creator="namespace"] .widget-input').first()
+        .fill('creator_test_namespace');
+    await page.locator('[data-creator="namespace"] .widget-textarea')
+        .fill('Created by NamespaceCreator');
+    await page.getByRole('button', { name: /^create$/ }).click();
+    await expect(page).toHaveURL(/settings\/creator_test_namespace/);
+
+    const namespace = await (
+        await request.get('/api/graph/nodes/settings/creator_test_namespace')
+    ).json();
+    expect(namespace.type).toBe('Namespace');
+    expect(namespace.config.description).toBe('Created by NamespaceCreator');
+    expect(namespace.perms).toBe('rwd');
+
+    await page.goto('/#/_new/modules/module');
+    const moduleCreator = page.locator('[data-creator="module"]');
+    await moduleCreator.locator('.widget-input').nth(0)
+        .fill('creator_test_module');
+    await moduleCreator.locator('.widget-input').nth(1)
+        .fill('https://example.invalid/module.git@revision');
+    await moduleCreator.locator('.widget-textarea').nth(0)
+        .fill('Created by ModuleCreator');
+    await moduleCreator.locator('.widget-textarea').nth(1)
+        .fill('{"greeting":"hello"}');
+    await page.getByRole('button', { name: /^create$/ }).click();
+    await expect(page).toHaveURL(/modules\/creator_test_module/);
+
+    const module = await (
+        await request.get('/api/graph/nodes/modules/creator_test_module')
+    ).json();
+    expect(module.type).toBe('Module');
+    expect(module.config.source).toBe(
+        'https://example.invalid/module.git@revision',
+    );
+    expect(module.config.overrides).toEqual({ greeting: 'hello' });
+    expect(module.perms).toBe('rwd');
 });
 
 test('+add → fill form → save lands on the new node, inputs survive polling', async ({ page }) => {

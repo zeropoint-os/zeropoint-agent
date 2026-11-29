@@ -100,7 +100,7 @@ async def update_node(
     expected_type = next(
         short_name
         for short_name, node_class in NODE_REGISTRY.items()
-        if isinstance(entry.node, node_class)
+        if type(entry.node) is node_class
     )
     if body.type != expected_type:
         raise HTTPException(

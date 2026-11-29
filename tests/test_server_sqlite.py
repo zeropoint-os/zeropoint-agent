@@ -246,6 +246,18 @@ class ServerSQLiteTests(unittest.TestCase):
                 "perms": "rwd",
             })
             self.assertEqual(accepted.status_code, 200, accepted.text)
+            updated_module = client.put(
+                "/api/graph/nodes/modules/example",
+                json={
+                    "type": "module",
+                    "perms": "rwd",
+                },
+            )
+            self.assertEqual(
+                updated_module.status_code,
+                200,
+                updated_module.text,
+            )
 
     def test_resolve_runs_invalidated_unchanged_descendants(self):
         with self.client() as client:

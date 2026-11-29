@@ -64,10 +64,7 @@ export function NewNodePage({ parentId, schema, onCancel, onCreated }: Props) {
         // Node names become path segments in the graph id; restrict to a
         // sane identifier alphabet so the URL/router/store all stay happy.
         if (schema.kind === 'node') {
-            const name = String(values.name ?? '');
-            if (!/^[A-Za-z0-9_]+$/.test(name)) {
-                return `Name must be a valid identifier (A-Z, a-z, 0-9, _); got ${JSON.stringify(name)}`;
-            }
+            return validateNodeName(String(values.name ?? ''));
         }
         return null;
     };
@@ -132,7 +129,18 @@ export function NewNodePage({ parentId, schema, onCancel, onCreated }: Props) {
 }
 
 /** POST /api/graph/nodes with the form wrapped into a NodeSpec. */
-async function createGraphNode(
+export function validateNodeName(name: string): string | null {
+    if (!name) return 'Name is required';
+    if (!/^[A-Za-z0-9_]+$/.test(name)) {
+        return (
+            'Name must be a valid identifier (A-Z, a-z, 0-9, _); '
+            + `got ${JSON.stringify(name)}`
+        );
+    }
+    return null;
+}
+
+export async function createGraphNode(
     parentId: string,
     schema: NodeTypeSchema,
     values: Record<string, any>,
