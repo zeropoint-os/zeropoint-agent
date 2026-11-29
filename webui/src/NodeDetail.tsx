@@ -39,7 +39,22 @@ export function NodeDetail({
     const parentPath = lastSlash >= 0 ? node.id.slice(0, lastSlash) : '';
 
     const effPerms = node.effective_perms || '';
-    const canAddChildren = node.type === 'Namespace' && effPerms.includes('w');
+    const creatableChildTypes = (
+        node.config as Record<string, unknown>
+    ).creatable_child_types;
+    const hasCreatableChildTypes = (
+        creatableChildTypes === null
+        || creatableChildTypes === undefined
+        || (
+            Array.isArray(creatableChildTypes)
+            && creatableChildTypes.length > 0
+        )
+    );
+    const canAddChildren = (
+        node.type === 'Namespace'
+        && effPerms.includes('w')
+        && hasCreatableChildTypes
+    );
     const canEdit = effPerms.includes('w');
     const canDelete = effPerms.includes('d');
 
@@ -307,6 +322,11 @@ export function NodeDetail({
                 <TypePicker
                     parentId={node.id}
                     schemas={pickerSchemas}
+                    allowedTypes={
+                        Array.isArray(creatableChildTypes)
+                            ? creatableChildTypes.map(String)
+                            : undefined
+                    }
                     onClose={() => setPickerOpen(false)}
                     onPick={onPickType}
                 />

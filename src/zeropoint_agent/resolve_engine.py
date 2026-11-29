@@ -446,10 +446,15 @@ class ResolveEngine:
         return GraphSnapshot(nodes=nodes)
 
     def _refresh_node_ids(self) -> list[str]:
+        settled = {
+            NodeStatus.SUCCESS,
+            NodeStatus.SUCCESS_SKIP,
+            NodeStatus.SKIPPED,
+        }
         return [
             node_id
             for node_id, entry in self.dag.nodes.items()
-            if entry.node.refresh_on_resolve
+            if entry.node.refresh_on_resolve or entry.status not in settled
         ]
 
     def _desired_input(self, parents: list[str]) -> Any:

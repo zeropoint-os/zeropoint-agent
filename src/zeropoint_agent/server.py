@@ -233,6 +233,7 @@ def create_app() -> FastAPI:
                         Namespace(
                             name="settings",
                             description="Global configuration and detected system values.",
+                            creatable_child_types=["namespace", "var"],
                         ),
                         [],
                         "rw*",
@@ -242,6 +243,7 @@ def create_app() -> FastAPI:
                         Namespace(
                             name="modules",
                             description="Installed application modules.",
+                            creatable_child_types=["module"],
                         ),
                         [],
                         "rw*",

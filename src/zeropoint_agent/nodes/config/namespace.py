@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any, List, Optional
 
 from zeropoint_agent.inode import INode, NodeResult, ResolveMode
 
@@ -50,6 +50,7 @@ class Namespace(INode[Any, NamespaceResult]):
 
     name: str
     description: Optional[str] = None
+    creatable_child_types: Optional[List[str]] = None
 
     def resolve(self, input: Any, mode: ResolveMode) -> NodeResult[NamespaceResult]:
         inherited = _inherited_path(input)

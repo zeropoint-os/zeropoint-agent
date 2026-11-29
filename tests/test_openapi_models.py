@@ -124,6 +124,10 @@ class OpenAPIGraphModelTests(unittest.TestCase):
             inventory = NODE_REGISTRY[node_type]()
             self.assertTrue(inventory.description)
 
+    def test_namespace_exposes_creatable_child_type_policy(self):
+        namespace_config = self.components["NamespaceConfig"]["properties"]
+        self.assertIn("creatable_child_types", namespace_config)
+
     def test_generic_subclasses_resolve_concrete_config_types(self):
         directory_value = self.components["DirectoryVarConfig"]["properties"][
             "value"

@@ -79,9 +79,15 @@ async def add_node(spec: NodeCreateRequest, request: Request):
     try:
         _validate_node_id(spec.id)
         dag = request.app.state.dag
-        # Check w on every Namespace parent before mutating.
+        # Check the canonical owner namespace and every explicit Namespace
+        # parent before mutating. Ownership comes from the node id, so callers
+        # cannot bypass namespace creation policy by omitting the owner edge.
         from zeropoint_agent.nodes.config.namespace import Namespace
-        for pid in spec.parents:
+        owner_id = spec.id.rpartition("/")[0]
+        namespace_ids = list(spec.parents)
+        if owner_id and owner_id not in namespace_ids:
+            namespace_ids.append(owner_id)
+        for pid in namespace_ids:
             try:
                 parent_entry = dag.get(pid)
             except KeyError:
@@ -93,6 +99,18 @@ async def add_node(spec: NodeCreateRequest, request: Request):
                         status_code=403,
                         detail=(f"parent namespace {pid!r} is not writable "
                                 f"(cannot add children; effective perms: {eff})")
+                    )
+                allowed_types = parent_entry.node.creatable_child_types
+                if (
+                    allowed_types is not None
+                    and spec.type not in allowed_types
+                ):
+                    raise HTTPException(
+                        status_code=403,
+                        detail=(
+                            f"parent namespace {pid!r} does not allow "
+                            f"creating type {spec.type!r}"
+                        ),
                     )
         with graph_transaction(dag):
             node = _create_node(spec)

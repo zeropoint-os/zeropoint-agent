@@ -55,8 +55,28 @@ def main() -> None:
         dag = DAG(store=store)
         xds_port = int(os.environ.get("ZEROPOINT_XDS_PORT", "18000"))
         specs = [
-            ("settings", Namespace(name="settings", description="Global configuration and detected system values."), [], "rw*", []),
-            ("modules", Namespace(name="modules", description="Installed application modules."), [], "rw*", []),
+            (
+                "settings",
+                Namespace(
+                    name="settings",
+                    description="Global configuration and detected system values.",
+                    creatable_child_types=["namespace", "var"],
+                ),
+                [],
+                "rw*",
+                [],
+            ),
+            (
+                "modules",
+                Namespace(
+                    name="modules",
+                    description="Installed application modules.",
+                    creatable_child_types=["module"],
+                ),
+                [],
+                "rw*",
+                [],
+            ),
             ("system", Namespace(name="system", description="Agent-managed system services and infrastructure."), [], "rw-", []),
             ("hardware", Namespace(name="hardware", description="Detected hardware and storage devices."), [], "r*d", []),
             ("hardware/disks", DiskInventory(), ["hardware"], "r--", ["system"]),

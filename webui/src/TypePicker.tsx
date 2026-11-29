@@ -10,18 +10,24 @@ import type { NodeTypeSchema } from './nodeSchemas';
 interface Props {
     parentId: string;
     schemas: Record<string, NodeTypeSchema>;
+    allowedTypes?: string[];
     onClose: () => void;
     onPick: (typeName: string) => void;
 }
 
-export function TypePicker({ parentId, schemas, onClose, onPick }: Props) {
+export function TypePicker({
+    parentId, schemas, allowedTypes, onClose, onPick,
+}: Props) {
     useEffect(() => {
         const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
         window.addEventListener('keydown', onKey);
         return () => window.removeEventListener('keydown', onKey);
     }, [onClose]);
 
-    const entries = Object.values(schemas).sort((a, b) => a.type.localeCompare(b.type));
+    const allowed = allowedTypes ? new Set(allowedTypes) : null;
+    const entries = Object.values(schemas)
+        .filter(schema => allowed === null || allowed.has(schema.type))
+        .sort((a, b) => a.type.localeCompare(b.type));
 
     return (
         <div class="modal-backdrop" onClick={onClose}>

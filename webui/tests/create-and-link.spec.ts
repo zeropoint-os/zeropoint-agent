@@ -69,13 +69,33 @@ test('deep links and sibling pivots preserve canonical ownership hierarchy', asy
     expect(pivots.slice(0, 3)).toEqual(['home', 'system', 'envoy']);
 });
 
+test('namespace add picker respects creatable child type policy', async ({ page }) => {
+    await page.goto('/#/modules');
+    await page.locator('.tile-add').click();
+
+    await expect(page.locator('.type-picker-row')).toHaveCount(1);
+    await expect(page.locator('.type-picker-row')).toHaveAttribute(
+        'data-type',
+        'module',
+    );
+});
+
+test('settings may create only namespaces and vars', async ({ page }) => {
+    await page.goto('/#/settings');
+    await page.locator('.tile-add').click();
+
+    const types = await page.locator('.type-picker-row').evaluateAll(rows =>
+        rows.map(row => row.getAttribute('data-type')),
+    );
+    expect(types).toEqual(['namespace', 'var']);
+});
+
 test('+add → fill form → save lands on the new node, inputs survive polling', async ({ page }) => {
     // Navigate into `settings` — Tile is a div, locate by its text.
     await page.locator('.tile', { hasText: 'settings' }).first().click();
     await expect(page).toHaveURL(/#?\/settings/);
 
-    // Expand the Children relationship, then click +add.
-    await page.locator('.disclosure', { hasText: 'children' }).click();
+    // Children is the namespace's promoted default property.
     await page.locator('.tile-add').click();
     await page.locator('.type-picker-row[data-type="var"]').click();
     await expect(page).toHaveURL(/_new\/settings\/var/);

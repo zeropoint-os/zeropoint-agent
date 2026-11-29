@@ -200,6 +200,98 @@ class ServerSQLiteTests(unittest.TestCase):
             })
             self.assertEqual(rejected.status_code, 403, rejected.text)
 
+    def test_namespace_enforces_creatable_child_type_allowlist(self):
+        with self.client() as client:
+            modules = client.post("/api/graph/nodes", json={
+                "id": "modules",
+                "type": "namespace",
+                "config": {
+                    "name": "modules",
+                    "creatable_child_types": ["module"],
+                },
+                "perms": "rwd",
+            })
+            self.assertEqual(modules.status_code, 200, modules.text)
+
+            rejected = client.post("/api/graph/nodes", json={
+                "id": "modules/not_a_module",
+                "type": "var",
+                "config": {"name": "not_a_module", "value": "no"},
+                "parents": ["modules"],
+                "perms": "rwd",
+            })
+            self.assertEqual(rejected.status_code, 403, rejected.text)
+
+            bypass_rejected = client.post("/api/graph/nodes", json={
+                "id": "modules/unparented_var",
+                "type": "var",
+                "config": {"name": "unparented_var", "value": "no"},
+                "parents": [],
+                "perms": "rwd",
+            })
+            self.assertEqual(
+                bypass_rejected.status_code,
+                403,
+                bypass_rejected.text,
+            )
+
+            accepted = client.post("/api/graph/nodes", json={
+                "id": "modules/example",
+                "type": "module",
+                "config": {
+                    "name": "example",
+                    "source": "https://example.invalid/module.git",
+                },
+                "parents": ["modules"],
+                "perms": "rwd",
+            })
+            self.assertEqual(accepted.status_code, 200, accepted.text)
+
+    def test_resolve_runs_invalidated_unchanged_descendants(self):
+        with self.client() as client:
+            root = client.post("/api/graph/nodes", json={
+                "id": "root",
+                "type": "namespace",
+                "config": {"name": "root", "description": "before"},
+                "perms": "rwd",
+            })
+            self.assertEqual(root.status_code, 200, root.text)
+            child = client.post("/api/graph/nodes", json={
+                "id": "root/value",
+                "type": "var",
+                "config": {"name": "value", "value": "hello"},
+                "parents": ["root"],
+                "perms": "rwd",
+            })
+            self.assertEqual(child.status_code, 200, child.text)
+            started = client.post("/api/graph/resolve")
+            self.assertEqual(started.status_code, 202, started.text)
+            self.assertEqual(self.wait_for_resolve(client)["status"], "succeeded")
+
+            updated = client.put("/api/graph/nodes/root", json={
+                "type": "namespace",
+                "config": {"description": "after"},
+            })
+            self.assertEqual(updated.status_code, 200, updated.text)
+            self.assertEqual(
+                client.get("/api/graph/nodes/root/value").json()["status"],
+                "pending",
+            )
+
+            started = client.post("/api/graph/resolve")
+            self.assertEqual(started.status_code, 202, started.text)
+            completed = self.wait_for_resolve(client)
+            self.assertEqual(completed["status"], "succeeded")
+            commands = {
+                node["id"]: node["status"] for node in completed["nodes"]
+            }
+            self.assertEqual(commands["root"], "succeeded")
+            self.assertEqual(commands["root/value"], "succeeded")
+            self.assertEqual(
+                client.get("/api/graph/nodes/root/value").json()["status"],
+                "success",
+            )
+
     def test_friendly_name_uses_declared_property_and_is_optional(self):
         with self.client() as client:
             created = client.post("/api/graph/nodes", json={

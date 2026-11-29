@@ -37,11 +37,10 @@ export default defineConfig({
         // Spin up the agent on a clean tmp data dir for each test run.
         // Run from the repo root so the agent finds webui/dist/. Use
         // MOCK mode so resolve() never hits the network or docker.
-        // We also seed the two root namespaces here, before the server
-        // starts serving — tests assume settings/ and modules/ exist.
+        // Seed the canonical graph before the server starts serving.
         // xDS server runs in every mode; no force flag needed. Mock
         // mode just means SystemEnvoy.resolve doesn't touch docker.
-        command: `bash -c "set -e; cd .. && rm -rf /tmp/zp-pw && mkdir -p /tmp/zp-pw && export ZEROPOINT_ROOT_PATH=/tmp/zp-pw ZEROPOINT_MODE=mock ZEROPOINT_AGENT_PORT=${agentPort} ZEROPOINT_XDS_PORT=${xdsPort} ZEROPOINT_AGENT_LOCAL=1; zeropoint-agent node ensure namespace settings -c name=settings -c 'description=Global configuration and detected system values.' --perms rw* >/dev/null; zeropoint-agent node ensure namespace modules -c name=modules -c 'description=Installed application modules.' --perms rw* >/dev/null; zeropoint-agent node ensure namespace system -c name=system -c 'description=Agent-managed system services and infrastructure.' --perms rw- >/dev/null; zeropoint-agent node ensure docker system/docker -p system --perms r-- >/dev/null; zeropoint-agent node ensure docker_network system/zeropoint_network -p system -p system/docker -c name=zeropoint-network -c driver=bridge --perms r-- >/dev/null; zeropoint-agent node ensure envoy system/envoy -p system -p system/docker -p system/zeropoint_network -c xds_port=${xdsPort} -c http_port=80 -c https_port=443 --perms r-- >/dev/null; unset ZEROPOINT_AGENT_LOCAL; zeropoint-agent serve --port ${agentPort}"`,
+        command: `bash -c "set -e; cd .. && rm -rf /tmp/zp-pw && mkdir -p /tmp/zp-pw && export ZEROPOINT_ROOT_PATH=/tmp/zp-pw ZEROPOINT_MODE=mock ZEROPOINT_AGENT_PORT=${agentPort} ZEROPOINT_XDS_PORT=${xdsPort}; python scripts/defaults.py >/dev/null; zeropoint-agent serve --port ${agentPort}"`,
         url: `${baseURL}/api/health`,
         timeout: 30_000,
         reuseExistingServer: !process.env.CI,
