@@ -65,6 +65,54 @@ def _resolve_mode(request: Request) -> ResolveMode:
     }.get(state.default_mode, ResolveMode.LIVE)
 
 
+def _is_var_node(node: Any) -> bool:
+    from zeropoint_agent.nodes.config.directory import DirectoryVar
+    from zeropoint_agent.nodes.config.namespaced import NamespacedVar
+    from zeropoint_agent.nodes.config.output import OutputVar
+    from zeropoint_agent.nodes.config.var import Var
+
+    return isinstance(node, (Var, NamespacedVar, OutputVar, DirectoryVar))
+
+
+def _composition_parents_for_update(
+    dag,
+    node_id: str,
+    value: Any,
+    base_parents: list[str],
+) -> list[str]:
+    from zeropoint_agent.value_composition import composition_references
+
+    references = composition_references(value)
+    descendants = set(_get_all_descendants(dag, node_id))
+    for reference in references:
+        if reference == node_id or reference in descendants:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Var reference would create a cycle: {reference}",
+            )
+        try:
+            target = dag.get(reference)
+        except KeyError as error:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Var reference not found: {reference}",
+            ) from error
+        if not _is_var_node(target.node):
+            raise HTTPException(
+                status_code=400,
+                detail=f"composition reference is not a Var: {reference}",
+            )
+
+    parents = [
+        parent_id for parent_id in base_parents
+        if not _is_var_node(dag.get(parent_id).node)
+    ]
+    for reference in references:
+        if reference not in parents:
+            parents.append(reference)
+    return parents
+
+
 @router.put("/nodes/{node_id:path}", response_model=UpdateNodeResponse)
 async def update_node(
     node_id: str,
@@ -162,6 +210,26 @@ async def update_node(
                 detail=f"perms must be a 3-char string from r/w/d/-/*; "
                        f"got {perms!r}",
             )
+
+    if (
+        config is not None
+        and "value" in config
+        and _is_var_node(entry.node)
+    ):
+        from zeropoint_agent.value_composition import is_composition
+
+        if is_composition(config["value"]):
+            parents = _composition_parents_for_update(
+                dag,
+                node_id,
+                config["value"],
+                list(parents) if parents is not None else list(entry.parents),
+            )
+        elif config["value"] is not None and parents is None:
+            parents = [
+                parent_id for parent_id in entry.parents
+                if not _is_var_node(dag.get(parent_id).node)
+            ]
 
     if parents is not None:
         if node_id in parents:

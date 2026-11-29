@@ -42,9 +42,7 @@ export function NewNodePage({
         if ('default' in f) initial[f.name] = f.default;
     }
     if (schema.kind === 'node') {
-        // Perms default comes from the schema; the inspector will pick
-        // it up automatically, but include it here for visibility.
-        initial.perms = schema.default_perms ?? '***';
+        initial.perms = 'rwd';
     }
 
     const [values, setValues] = useState<Record<string, any>>(initial);

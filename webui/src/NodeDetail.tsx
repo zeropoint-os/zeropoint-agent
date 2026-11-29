@@ -283,6 +283,7 @@ export function NodeDetail({
                 onUnlink={onUnlinkSelf}
                 onNavigateTo={onNavigate}
                 onAddChild={canAddChildren ? onAddChild : undefined}
+                compositionExclude={descendantsOf(node.id)}
             />
 
             <div class="actions">

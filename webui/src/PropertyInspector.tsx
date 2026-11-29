@@ -60,6 +60,7 @@ interface Props {
     onNavigateTo?: (id: string) => void;
     onAddChild?: () => void;
     compositionFields?: ReadonlySet<string>;
+    compositionExclude?: Set<string>;
 }
 
 interface Row {
@@ -133,7 +134,8 @@ function editRows(
 export function PropertyInspector(props: Props) {
     const { node, schema, editable, values, onChange,
             allNodes, onLink, onUnlink, onNavigateTo, onAddChild,
-            compositionFields = new Set() } = props;
+            compositionFields = new Set(),
+            compositionExclude = new Set() } = props;
     let rows: Row[];
     if (editable) {
         if (!values || !onChange) {
@@ -188,6 +190,7 @@ export function PropertyInspector(props: Props) {
                         linkCtx={linkCtx}
                         relationCtx={relationCtx}
                         compositionFields={compositionFields}
+                        compositionExclude={compositionExclude}
                         allNodes={allNodes || []}
                     />
                 </div>
@@ -316,6 +319,7 @@ export function FieldList({
     linkCtx,
     relationCtx,
     compositionFields,
+    compositionExclude,
     allNodes,
 }: {
     rows: Row[];
@@ -323,6 +327,7 @@ export function FieldList({
     linkCtx?: LinkContext;
     relationCtx?: RelationshipContext;
     compositionFields?: ReadonlySet<string>;
+    compositionExclude?: Set<string>;
     allNodes?: DagNode[];
 }) {
     return (
@@ -335,6 +340,7 @@ export function FieldList({
                     linkCtx={linkCtx}
                     relationCtx={relationCtx}
                     compositionFields={compositionFields}
+                    compositionExclude={compositionExclude}
                     allNodes={allNodes}
                 />
             ))}
@@ -348,6 +354,7 @@ function Field({
     linkCtx,
     relationCtx,
     compositionFields = new Set(),
+    compositionExclude = new Set(),
     allNodes = [],
 }: {
     row: Row;
@@ -355,6 +362,7 @@ function Field({
     linkCtx?: LinkContext;
     relationCtx?: RelationshipContext;
     compositionFields?: ReadonlySet<string>;
+    compositionExclude?: Set<string>;
     allNodes?: DagNode[];
 }) {
     const isEditable = editable && !!row.onChange;
@@ -408,6 +416,7 @@ function Field({
                     <VarCompositionEditor
                         value={row.value}
                         nodes={allNodes}
+                        exclude={compositionExclude}
                         readOnly={!isEditable}
                         onChange={row.onChange}
                     />

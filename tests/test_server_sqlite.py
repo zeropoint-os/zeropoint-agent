@@ -181,6 +181,65 @@ class ServerSQLiteTests(unittest.TestCase):
             ).json()
             self.assertEqual(resolved["output"]["value"], "Hello world!")
 
+    def test_var_composition_update_rejects_reference_cycles(self):
+        with self.client() as client:
+            self.create_namespace(client, "settings")
+            for node_id in ("settings/a", "settings/b"):
+                created = client.post("/api/graph/nodes", json={
+                    "id": node_id,
+                    "type": "var",
+                    "config": {
+                        "name": node_id.rsplit("/", 1)[-1],
+                        "value": node_id,
+                    },
+                    "parents": ["settings"],
+                })
+                self.assertEqual(created.status_code, 200, created.text)
+
+            b_links_a = client.put("/api/graph/nodes/settings/b", json={
+                "type": "var",
+                "config": {
+                    "value": {
+                        "kind": "composition",
+                        "parts": [{"ref": "settings/a"}],
+                    },
+                },
+            })
+            self.assertEqual(b_links_a.status_code, 200, b_links_a.text)
+            self.assertIn(
+                "settings/a",
+                client.get("/api/graph/nodes/settings/b").json()["links"],
+            )
+
+            indirect_cycle = client.put(
+                "/api/graph/nodes/settings/a",
+                json={
+                    "type": "var",
+                    "config": {
+                        "value": {
+                            "kind": "composition",
+                            "parts": [{"ref": "settings/b"}],
+                        },
+                    },
+                },
+            )
+            self.assertEqual(
+                indirect_cycle.status_code,
+                400,
+                indirect_cycle.text,
+            )
+
+            self_cycle = client.put("/api/graph/nodes/settings/a", json={
+                "type": "var",
+                "config": {
+                    "value": {
+                        "kind": "composition",
+                        "parts": [{"ref": "settings/a"}],
+                    },
+                },
+            })
+            self.assertEqual(self_cycle.status_code, 400, self_cycle.text)
+
     def test_namespace_default_property_is_instance_metadata(self):
         with self.client() as client:
             created = client.post("/api/graph/nodes", json={
@@ -300,6 +359,66 @@ class ServerSQLiteTests(unittest.TestCase):
                 200,
                 updated_module.text,
             )
+
+    def test_created_namespace_inherits_owner_presentation_and_policy(self):
+        with self.client() as client:
+            settings = client.post("/api/graph/nodes", json={
+                "id": "settings",
+                "type": "namespace",
+                "config": {
+                    "name": "settings",
+                    "creatable_child_types": ["namespace", "var"],
+                },
+                "perms": "rwd",
+            })
+            self.assertEqual(settings.status_code, 200, settings.text)
+
+            created = client.post("/api/graph/nodes", json={
+                "id": "settings/nested",
+                "type": "namespace",
+                "config": {"name": "nested"},
+                "parents": ["settings"],
+            })
+            self.assertEqual(created.status_code, 200, created.text)
+            nested = client.get(
+                "/api/graph/nodes/settings/nested"
+            ).json()
+            self.assertEqual(nested["default_property"], "children")
+            self.assertEqual(
+                nested["config"]["creatable_child_types"],
+                ["namespace", "var"],
+            )
+            self.assertEqual(nested["perms"], "rwd")
+
+            rejected = client.post("/api/graph/nodes", json={
+                "id": "settings/nested/module",
+                "type": "module",
+                "config": {
+                    "name": "module",
+                    "source": (
+                        "https://example.invalid/module.git@"
+                        "0123456789abcdef0123456789abcdef01234567"
+                    ),
+                },
+                "parents": ["settings/nested"],
+            })
+            self.assertEqual(rejected.status_code, 403, rejected.text)
+
+    def test_public_node_creation_defaults_to_deletable_permissions(self):
+        with self.client() as client:
+            self.create_namespace(client, "settings")
+            created = client.post("/api/graph/nodes", json={
+                "id": "settings/user_var",
+                "type": "var",
+                "config": {"name": "user_var", "value": "hello"},
+                "parents": ["settings"],
+            })
+            self.assertEqual(created.status_code, 200, created.text)
+            node = client.get("/api/graph/nodes/settings/user_var").json()
+            self.assertEqual(node["perms"], "rwd")
+            self.assertEqual(node["effective_perms"], "rwd")
+            deleted = client.delete("/api/graph/nodes/settings/user_var")
+            self.assertEqual(deleted.status_code, 200, deleted.text)
 
     def test_resolve_runs_invalidated_unchanged_descendants(self):
         with self.client() as client:

@@ -39,7 +39,20 @@ def _validate_node_id(node_id: str) -> None:
             )
 
 
-def _create_node(spec: NodeCreateBase):
+def _config_values(
+    spec: NodeCreateBase,
+    *,
+    exclude_unset: bool = False,
+) -> dict:
+    if hasattr(spec.config, "model_dump"):
+        return spec.config.model_dump(exclude_unset=exclude_unset)
+    return dict(spec.config)
+
+
+def _create_node(
+    spec: NodeCreateBase,
+    config: dict | None = None,
+):
     """Instantiate an INode from a typed node-creation request."""
     if spec.type not in NODE_REGISTRY:
         raise HTTPException(
@@ -48,11 +61,7 @@ def _create_node(spec: NodeCreateBase):
                    f"Available: {list(NODE_REGISTRY.keys())}"
         )
     cls = NODE_REGISTRY[spec.type]
-    config = (
-        spec.config.model_dump()
-        if hasattr(spec.config, "model_dump")
-        else spec.config
-    )
+    config = config if config is not None else _config_values(spec)
     try:
         return cls(**config)
     except TypeError as e:
@@ -69,11 +78,7 @@ def _composition_parents(spec: NodeCreateBase, dag) -> list[str]:
     from zeropoint_agent.nodes.config.var import Var
     from zeropoint_agent.value_composition import composition_references
 
-    config = (
-        spec.config.model_dump()
-        if hasattr(spec.config, "model_dump")
-        else spec.config
-    )
+    config = _config_values(spec)
     references = composition_references(
         config.get("value") if isinstance(config, dict) else None
     )
@@ -125,6 +130,14 @@ async def add_node(spec: NodeCreateRequest, request: Request):
         # cannot bypass namespace creation policy by omitting the owner edge.
         from zeropoint_agent.nodes.config.namespace import Namespace
         owner_id = spec.id.rpartition("/")[0]
+        owner_namespace = None
+        if owner_id:
+            owner_entry = dag.nodes.get(owner_id)
+            if owner_entry is not None and isinstance(
+                owner_entry.node,
+                Namespace,
+            ):
+                owner_namespace = owner_entry.node
         namespace_ids = list(parents)
         if owner_id and owner_id not in namespace_ids:
             namespace_ids.append(owner_id)
@@ -154,11 +167,29 @@ async def add_node(spec: NodeCreateRequest, request: Request):
                         ),
                     )
         with graph_transaction(dag):
-            node = _create_node(spec)
+            config = _config_values(spec, exclude_unset=True)
+            if (
+                spec.type == "namespace"
+                and "creatable_child_types" not in config
+                and owner_namespace is not None
+            ):
+                allowed_types = owner_namespace.creatable_child_types
+                config["creatable_child_types"] = (
+                    list(allowed_types)
+                    if allowed_types is not None
+                    else None
+                )
+            node = _create_node(spec, config)
+            default_property = spec.default_property
+            if (
+                spec.type == "namespace"
+                and "default_property" not in spec.model_fields_set
+            ):
+                default_property = "children"
             dag.add(spec.id, node, parents=parents,
-                    perms=getattr(spec, "perms", "***") or "***",
+                    perms=getattr(spec, "perms", "rwd") or "rwd",
                     tags=getattr(spec, "tags", None) or None,
-                    default_property=spec.default_property)
+                    default_property=default_property)
         return {"ok": True, "node_id": spec.id}
     except HTTPException:
         raise

@@ -127,6 +127,8 @@ class OpenAPIGraphModelTests(unittest.TestCase):
     def test_namespace_exposes_creatable_child_type_policy(self):
         namespace_config = self.components["NamespaceConfig"]["properties"]
         self.assertIn("creatable_child_types", namespace_config)
+        var_create = self.components["VarCreateRequest"]["properties"]
+        self.assertEqual(var_create["perms"]["default"], "rwd")
 
     def test_generic_subclasses_resolve_concrete_config_types(self):
         directory_value = self.components["DirectoryVarConfig"]["properties"][

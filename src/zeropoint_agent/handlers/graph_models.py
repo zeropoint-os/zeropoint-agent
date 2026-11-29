@@ -50,7 +50,7 @@ class NodeCreateBase(BaseModel):
     type: str
     config: Any
     parents: List[str] = []
-    perms: str = "***"
+    perms: str = "rwd"
     tags: List[str] = []
     default_property: Optional[str] = None
 

@@ -131,7 +131,21 @@ test('custom creators submit ordinary typed node requests', async ({
     ).json();
     expect(namespace.type).toBe('Namespace');
     expect(namespace.config.description).toBe('Created by NamespaceCreator');
+    expect(namespace.config.creatable_child_types).toEqual([
+        'namespace',
+        'var',
+    ]);
+    expect(namespace.default_property).toBe('children');
     expect(namespace.perms).toBe('rwd');
+
+    await page.goto('/#/settings/creator_test_namespace');
+    await expect(page.locator('.tile-add')).toBeVisible();
+    await page.locator('.tile-add').click();
+    const nestedTypes = await page.locator('.type-picker-row').evaluateAll(
+        rows => rows.map(row => row.getAttribute('data-type')),
+    );
+    expect(nestedTypes).toEqual(['namespace', 'var']);
+    await page.getByRole('button', { name: 'close' }).click();
 
     await page.goto('/#/_new/modules/module');
     const moduleCreator = page.locator('[data-creator="module"]');
@@ -187,6 +201,12 @@ test('+add → fill form → save lands on the new node, inputs survive polling'
 
     // Should land on the new node.
     await expect(page).toHaveURL(/settings\/test_var/);
+    const created = await (
+        await page.request.get('/api/graph/nodes/settings/test_var')
+    ).json();
+    expect(created.perms).toBe('rwd');
+    expect(created.effective_perms).toBe('rwd');
+    await expect(page.getByRole('button', { name: /^remove$/i })).toBeEnabled();
 });
 
 test('Add Var composes literal text with reference chips', async ({
@@ -249,6 +269,15 @@ test('Add Var composes literal text with reference chips', async ({
         ],
     });
     expect(created.links).toContain('settings/zp_arch');
+
+    await page.getByRole('button', { name: /^edit$/i }).click();
+    await expect(page.locator('.composition-editor')).toContainText(
+        'arch: zp_arch!',
+    );
+    await page.getByRole('button', { name: 'insert Var reference' }).click();
+    await expect(
+        page.locator('.type-picker-row', { hasText: 'settings/composition_var' }),
+    ).toHaveCount(0);
 });
 
 test('edit Var → 🔗 link → pick target → unlink', async ({ page, request }) => {

@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type { RefObject } from 'preact';
 import { memo } from 'preact/compat';
 import type { DagNode } from './types';
-import { LinkIcon } from './icons';
+import { CLOSE_ICON_PATH, LinkIcon } from './icons';
 import { VarPicker } from './VarPicker';
 import {
     isValueComposition,
@@ -15,12 +15,13 @@ const CARET_SENTINEL = '\u200b';
 interface Props {
     value: unknown;
     nodes: DagNode[];
+    exclude?: Set<string>;
     readOnly?: boolean;
     onChange?: (value: string | ValueComposition) => void;
 }
 
 export function VarCompositionEditor({
-    value, nodes, readOnly = false, onChange,
+    value, nodes, exclude = new Set(), readOnly = false, onChange,
 }: Props) {
     const editorRef = useRef<HTMLDivElement>(null);
     const caretMarker = useRef<HTMLSpanElement | null>(null);
@@ -158,6 +159,9 @@ export function VarCompositionEditor({
             <div class="composition-editor-row">
                 <EditableSurface
                     editorRef={editorRef}
+                    initialize={(editor) => {
+                        renderValue(editor, value, nodes, removeReference);
+                    }}
                     onInput={emit}
                     onKeyDown={handleKeyDown}
                 />
@@ -179,7 +183,7 @@ export function VarCompositionEditor({
                 <VarPicker
                     title="insert Var reference"
                     nodes={nodes}
-                    exclude={new Set()}
+                    exclude={exclude}
                     onClose={() => {
                         caretMarker.current?.remove();
                         caretMarker.current = null;
@@ -194,13 +198,20 @@ export function VarCompositionEditor({
 
 const EditableSurface = memo(function EditableSurface({
     editorRef,
+    initialize,
     onInput,
     onKeyDown,
 }: {
     editorRef: RefObject<HTMLDivElement>;
+    initialize: (editor: HTMLDivElement) => void;
     onInput: () => void;
     onKeyDown: (event: KeyboardEvent) => void;
 }) {
+    useLayoutEffect(() => {
+        const editor = editorRef.current;
+        if (editor) initialize(editor);
+    }, []);
+
     return (
         <div
             class="composition-editor"
@@ -304,9 +315,9 @@ function createChip(
     const remove = document.createElement('button');
     remove.type = 'button';
     remove.className = 'composition-chip-remove';
-    remove.textContent = '×';
     remove.setAttribute('aria-label', `Remove reference ${label}`);
     remove.title = `Remove reference ${reference}`;
+    remove.append(createCloseIcon());
     remove.addEventListener('click', event => {
         event.preventDefault();
         event.stopPropagation();
@@ -314,6 +325,20 @@ function createChip(
     });
     chip.append(remove);
     return chip;
+}
+
+function createCloseIcon(): SVGSVGElement {
+    const namespace = 'http://www.w3.org/2000/svg';
+    const icon = document.createElementNS(namespace, 'svg');
+    icon.setAttribute('viewBox', '0 0 100 100');
+    icon.setAttribute('width', '13');
+    icon.setAttribute('height', '13');
+    icon.setAttribute('fill', 'currentColor');
+    icon.setAttribute('aria-hidden', 'true');
+    const path = document.createElementNS(namespace, 'path');
+    path.setAttribute('d', CLOSE_ICON_PATH);
+    icon.append(path);
+    return icon;
 }
 
 function referenceLabel(reference: string, nodes: DagNode[]): string {
