@@ -420,6 +420,18 @@ class ServerSQLiteTests(unittest.TestCase):
             deleted = client.delete("/api/graph/nodes/settings/user_var")
             self.assertEqual(deleted.status_code, 200, deleted.text)
 
+    def test_seeded_catalog_urls_are_promoted_and_editable(self):
+        with self.client(seed=True) as client:
+            node = client.get(
+                "/api/graph/nodes/settings/zp_catalog_urls"
+            ).json()
+            self.assertEqual(
+                node["config"]["value"],
+                ["https://github.com/zeropoint-os/catalog.git"],
+            )
+            self.assertEqual(node["default_property"], "value")
+            self.assertEqual(node["perms"], "rw-")
+
     def test_resolve_runs_invalidated_unchanged_descendants(self):
         with self.client() as client:
             root = client.post("/api/graph/nodes", json={

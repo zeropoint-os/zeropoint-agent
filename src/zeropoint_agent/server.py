@@ -16,6 +16,7 @@ from fastapi.openapi.utils import get_openapi
 from fastapi.staticfiles import StaticFiles
 
 from zeropoint_agent.agent_discovery import AgentAdvertiser
+from zeropoint_agent.catalog import DEFAULT_CATALOG_URL
 from zeropoint_agent.dag import DAG
 from zeropoint_agent.graph_transaction import graph_transaction
 from zeropoint_agent.hardware_monitor import HardwareMonitor
@@ -333,6 +334,15 @@ def create_app() -> FastAPI:
                         ["settings"],
                         "r--",
                     ),
+                    (
+                        "settings/zp_catalog_urls",
+                        Var(
+                            name="zp_catalog_urls",
+                            value=[DEFAULT_CATALOG_URL],
+                        ),
+                        ["settings"],
+                        "rw-",
+                    ),
                 )
                 for node_id, node, parents, perms in root_specs:
                     if node_id not in app.state.dag.nodes:
@@ -342,7 +352,9 @@ def create_app() -> FastAPI:
                             parents=parents,
                             perms=perms,
                             default_property=(
-                                "children"
+                                "value"
+                                if node_id == "settings/zp_catalog_urls"
+                                else "children"
                                 if node_id in {
                                     "hardware",
                                     "modules",

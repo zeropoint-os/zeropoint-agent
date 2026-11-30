@@ -11,6 +11,7 @@ import { useState } from 'preact/hooks';
 import { registerWidget } from './registry';
 import type { WidgetProps } from './registry';
 import { FieldList, rowsFromObject, rowsFromList } from '../PropertyInspector';
+import { CloseIcon, MoveDownIcon, MoveUpIcon } from '../icons';
 
 const EMPTY_VALUE = '<none>';
 
@@ -145,6 +146,163 @@ function ObjectWidget({ value, readOnly, onChange }: WidgetProps) {
     );
 }
 
+function JsonWidget({ value, readOnly, onChange }: WidgetProps) {
+    const text = JSON.stringify(value, null, 2);
+    if (readOnly) {
+        if (value === null || value === undefined)
+            return <span class="widget-empty">{EMPTY_VALUE}</span>;
+        return <pre class="widget-json">{text}</pre>;
+    }
+    return (
+        <textarea
+            class="widget-input widget-textarea widget-json-editor"
+            rows={Math.max(3, Math.min(10, (text.match(/\n/g)?.length ?? 0) + 2))}
+            value={text}
+            placeholder="[]"
+            onInput={(event: any) => {
+                try {
+                    onChange?.(JSON.parse(event.currentTarget.value));
+                } catch {
+                    // Keep the last valid value until the JSON is complete.
+                }
+            }}
+        />
+    );
+}
+
+function JsonArrayWidget({ value, readOnly, onChange }: WidgetProps) {
+    const items = Array.isArray(value) ? value : [];
+    if (readOnly) {
+        if (items.length === 0)
+            return <span class="widget-empty">{EMPTY_VALUE}</span>;
+        return (
+            <div class="json-array-view">
+                {items.map((item, index) => (
+                    <div class="json-array-view-item" key={index}>
+                        <JsonArrayItem
+                            value={item}
+                            readOnly
+                        />
+                    </div>
+                ))}
+            </div>
+        );
+    }
+
+    const replace = (index: number, next: any) => {
+        onChange?.(items.map((item, itemIndex) =>
+            itemIndex === index ? next : item
+        ));
+    };
+    const remove = (index: number) => {
+        onChange?.(items.filter((_, itemIndex) => itemIndex !== index));
+    };
+    const move = (from: number, to: number) => {
+        if (to < 0 || to >= items.length) return;
+        const next = [...items];
+        const [item] = next.splice(from, 1);
+        next.splice(to, 0, item);
+        onChange?.(next);
+    };
+
+    return (
+        <div class="json-array-editor">
+            {items.map((item, index) => (
+                <div class="json-array-row" key={index}>
+                    <span class="json-array-index">{index + 1}</span>
+                    <JsonArrayItem
+                        value={item}
+                        onChange={(next) => replace(index, next)}
+                    />
+                    <div class="json-array-actions">
+                        <button
+                            type="button"
+                            class="icon-btn"
+                            aria-label={`move item ${index + 1} up`}
+                            title="move up"
+                            disabled={index === 0}
+                            onClick={() => move(index, index - 1)}
+                        >
+                            <MoveUpIcon width={14} height={14} />
+                        </button>
+                        <button
+                            type="button"
+                            class="icon-btn"
+                            aria-label={`move item ${index + 1} down`}
+                            title="move down"
+                            disabled={index === items.length - 1}
+                            onClick={() => move(index, index + 1)}
+                        >
+                            <MoveDownIcon width={14} height={14} />
+                        </button>
+                        <button
+                            type="button"
+                            class="icon-btn"
+                            aria-label={`remove item ${index + 1}`}
+                            title="remove item"
+                            onClick={() => remove(index)}
+                        >
+                            <CloseIcon width={14} height={14} />
+                        </button>
+                    </div>
+                </div>
+            ))}
+            <button
+                type="button"
+                class="btn json-array-add"
+                onClick={() => onChange?.([...items, ''])}
+            >
+                + add item
+            </button>
+        </div>
+    );
+}
+
+function JsonArrayItem({
+    value,
+    readOnly = false,
+    onChange,
+}: {
+    value: any;
+    readOnly?: boolean;
+    onChange?: (next: any) => void;
+}) {
+    if (typeof value === 'string') {
+        return (
+            <StringWidget
+                value={value}
+                readOnly={readOnly}
+                onChange={onChange}
+            />
+        );
+    }
+    if (typeof value === 'number') {
+        return (
+            <NumberWidget
+                value={value}
+                readOnly={readOnly}
+                onChange={onChange}
+            />
+        );
+    }
+    if (typeof value === 'boolean') {
+        return (
+            <BoolWidget
+                value={value}
+                readOnly={readOnly}
+                onChange={onChange}
+            />
+        );
+    }
+    return (
+        <JsonWidget
+            value={value}
+            readOnly={readOnly}
+            onChange={onChange}
+        />
+    );
+}
+
 // ---- domain-specific widgets --------------------------------------------
 
 const PERM_CYCLES: Record<number, string[]> = {
@@ -207,5 +365,7 @@ registerWidget('number',  NumberWidget);
 registerWidget('integer', NumberWidget);
 registerWidget('bool',    BoolWidget);
 registerWidget(['list', 'dict', 'any'], ObjectWidget);
+registerWidget('json', JsonWidget);
+registerWidget('json_array', JsonArrayWidget);
 registerWidget('perms',   PermsWidget);
 registerWidget('path',    PathWidget);

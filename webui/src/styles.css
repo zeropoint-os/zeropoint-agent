@@ -86,6 +86,53 @@ html, body, #root {
     font-size: 0.95em;
 }
 
+.widget-json {
+    margin: 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
+    font-size: 13px;
+    line-height: 1.5;
+}
+
+.json-array-view {
+    margin: 0;
+    display: grid;
+    gap: 6px;
+}
+
+.json-array-view-item {
+    padding: 3px 0;
+}
+
+.json-array-editor {
+    display: grid;
+    gap: 8px;
+}
+
+.json-array-row {
+    display: grid;
+    grid-template-columns: 24px minmax(0, 1fr) auto;
+    gap: 8px;
+    align-items: center;
+}
+
+.json-array-index {
+    color: var(--fg-muted);
+    font-size: 12px;
+    text-align: right;
+}
+
+.json-array-actions {
+    display: flex;
+    gap: 4px;
+}
+
+.json-array-add {
+    justify-self: start;
+    padding: 6px 12px;
+}
+
 /* --- Editable widgets --- */
 .widget-input {
     background: var(--bg);

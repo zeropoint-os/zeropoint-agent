@@ -77,3 +77,19 @@ export function CloseIcon(props: SvgProps) {
         </svg>
     );
 }
+
+export function MoveUpIcon(props: SvgProps) {
+    return (
+        <svg {...common} {...props}>
+            <path d="M5 15l7-7 7 7" />
+        </svg>
+    );
+}
+
+export function MoveDownIcon(props: SvgProps) {
+    return (
+        <svg {...common} {...props}>
+            <path d="M5 9l7 7 7-7" />
+        </svg>
+    );
+}

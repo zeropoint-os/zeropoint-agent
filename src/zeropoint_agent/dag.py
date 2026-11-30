@@ -415,6 +415,7 @@ class DAG:
                             parents=[*spec.parents, *external_parents],
                             perms=spec.perms,
                             tags=spec.tags,
+                            default_property=spec.default_property,
                         )
                         node = self._instantiate_produced(spec)
                     definition_changed = (

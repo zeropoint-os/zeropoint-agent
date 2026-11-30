@@ -1,4 +1,5 @@
 import type { DagNode } from './types';
+import { getNodeSubtitle } from './nodeTypes/registry';
 
 interface TileProps {
     node: DagNode;
@@ -31,7 +32,7 @@ export function displayName(node: DagNode): string {
 
 export function Tile({ node, onClick }: TileProps) {
     const title = displayName(node);
-    const value = tileValue(node, title);
+    const value = getNodeSubtitle(node) ?? tileValue(node, title);
 
     return (
         <div class="tile" onClick={onClick}>

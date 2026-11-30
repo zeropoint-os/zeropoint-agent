@@ -34,6 +34,7 @@ import { LinkIcon, UnlinkIcon } from './icons';
 import { Tile } from './Tile';
 import { VarCompositionEditor } from './VarCompositionEditor';
 import { isValueComposition } from './composition';
+import { getPropertyEditor } from './nodeTypes/registry';
 
 const VAR_TYPES = new Set(['Var', 'NamespacedVar', 'OutputVar', 'DirectoryVar']);
 
@@ -179,7 +180,11 @@ export function PropertyInspector(props: Props) {
     return (
         <>
             {promotedRow && (
-                <PromotedProperty row={promotedRow} relationCtx={relationCtx} />
+                <PromotedProperty
+                    row={promotedRow}
+                    relationCtx={relationCtx}
+                    nodeType={schema?.type}
+                />
             )}
             {rows.length > 0 && (
                 <div class="detail-section">
@@ -191,6 +196,7 @@ export function PropertyInspector(props: Props) {
                         relationCtx={relationCtx}
                         compositionFields={compositionFields}
                         compositionExclude={compositionExclude}
+                        nodeType={schema?.type}
                         allNodes={allNodes || []}
                     />
                 </div>
@@ -251,9 +257,10 @@ function RelationshipTiles({ name, ids, context }: {
     );
 }
 
-function PromotedProperty({ row, relationCtx }: {
+function PromotedProperty({ row, relationCtx, nodeType }: {
     row: Row;
     relationCtx: RelationshipContext;
+    nodeType?: string;
 }) {
     if (row.type === 'relations') {
         return (
@@ -268,7 +275,11 @@ function PromotedProperty({ row, relationCtx }: {
     }
     return (
         <div class="detail-section detail-promoted-property">
-            <Field row={row} relationCtx={relationCtx} />
+            <Field
+                row={row}
+                relationCtx={relationCtx}
+                nodeType={nodeType}
+            />
         </div>
     );
 }
@@ -320,6 +331,7 @@ export function FieldList({
     relationCtx,
     compositionFields,
     compositionExclude,
+    nodeType,
     allNodes,
 }: {
     rows: Row[];
@@ -328,6 +340,7 @@ export function FieldList({
     relationCtx?: RelationshipContext;
     compositionFields?: ReadonlySet<string>;
     compositionExclude?: Set<string>;
+    nodeType?: string;
     allNodes?: DagNode[];
 }) {
     return (
@@ -341,6 +354,7 @@ export function FieldList({
                     relationCtx={relationCtx}
                     compositionFields={compositionFields}
                     compositionExclude={compositionExclude}
+                    nodeType={nodeType}
                     allNodes={allNodes}
                 />
             ))}
@@ -355,6 +369,7 @@ function Field({
     relationCtx,
     compositionFields = new Set(),
     compositionExclude = new Set(),
+    nodeType,
     allNodes = [],
 }: {
     row: Row;
@@ -363,6 +378,7 @@ function Field({
     relationCtx?: RelationshipContext;
     compositionFields?: ReadonlySet<string>;
     compositionExclude?: Set<string>;
+    nodeType?: string;
     allNodes?: DagNode[];
 }) {
     const isEditable = editable && !!row.onChange;
@@ -399,7 +415,8 @@ function Field({
         return <CollapsibleField row={row} />;
     }
 
-    const W = getWidget(row.type);
+    const editorType = getPropertyEditor(nodeType, row.name, row.value);
+    const W = getWidget(editorType ?? row.type);
     return (
         <div class="detail-field">
             <div class="detail-field-key">
@@ -410,8 +427,11 @@ function Field({
             </div>
             <div class="detail-field-value">
                 {(
-                    compositionFields.has(row.name)
-                    || isValueComposition(row.value)
+                    !editorType
+                    && (
+                        compositionFields.has(row.name)
+                        || isValueComposition(row.value)
+                    )
                 ) ? (
                     <VarCompositionEditor
                         value={row.value}
@@ -420,7 +440,7 @@ function Field({
                         readOnly={!isEditable}
                         onChange={row.onChange}
                     />
-                ) : isValueRow ? (
+                ) : isValueRow && !editorType ? (
                     <ValueWithLinking
                         row={row}
                         isEditable={!!isEditable}

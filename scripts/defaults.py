@@ -6,6 +6,7 @@ import platform
 from pathlib import Path
 
 from zeropoint_agent.dag import DAG
+from zeropoint_agent.catalog import DEFAULT_CATALOG_URL
 from zeropoint_agent.graph_transaction import graph_transaction
 from zeropoint_agent.hw_probe import HWProbe
 from zeropoint_agent.nodes.config.namespace import Namespace
@@ -90,6 +91,16 @@ def main() -> None:
             ("system/envoy", SystemEnvoy(xds_port=xds_port), ["system", "system/docker", "system/zeropoint_network"], "r--", ["system"]),
             ("settings/zp_arch", Var(name="zp_arch", value=architecture()), ["settings"], "r--", []),
             ("settings/zp_gpu_vendor", Var(name="zp_gpu_vendor", value=gpu_vendor()), ["settings"], "r--", []),
+            (
+                "settings/zp_catalog_urls",
+                Var(
+                    name="zp_catalog_urls",
+                    value=[DEFAULT_CATALOG_URL],
+                ),
+                ["settings"],
+                "rw-",
+                [],
+            ),
         ]
         specs.append((
             "modules/echo",
@@ -111,7 +122,9 @@ def main() -> None:
                         perms=perms,
                         tags=tags,
                         default_property=(
-                            "children"
+                            "value"
+                            if node_id == "settings/zp_catalog_urls"
+                            else "children"
                             if node_id in {
                                 "hardware",
                                 "modules",

@@ -23,6 +23,8 @@ from zeropoint_agent.nodes.hw.disk import DiskResult
 class PartitionResult:
     number: int
     size_mb: int
+    size: int = 0
+    free: Optional[int] = None
     stable_id: str = ""
     device_path: str = ""
     type: str = "83"
@@ -69,6 +71,7 @@ class Partition(INode[DiskResult, PartitionResult]):
         result = PartitionResult(
             number=self.number,
             size_mb=self.size_mb,
+            size=self.size_mb * 1024 * 1024,
             stable_id=stable_id,
             type=self.type,
             label=self.label,
@@ -82,6 +85,8 @@ class Partition(INode[DiskResult, PartitionResult]):
             result.device_path = existing
             probed = self._probe()
             if probed is not None:
+                result.size = probed.size
+                result.free = probed.free
                 result.partuuid = probed.partuuid
                 result.is_root = probed.is_root
                 result.is_boot = probed.is_boot
@@ -126,6 +131,8 @@ class Partition(INode[DiskResult, PartitionResult]):
             return NodeResult.success(PartitionResult(
                 number=self.number,
                 size_mb=self.size_mb,
+                size=probed.size if probed else self.size_mb * 1024 * 1024,
+                free=probed.free if probed else None,
                 stable_id=stable_id,
                 device_path=device,
                 type=self.type,

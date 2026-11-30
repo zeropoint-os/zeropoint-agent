@@ -104,6 +104,34 @@ test('settings may create only namespaces and vars', async ({ page }) => {
     expect(types).toEqual(['namespace', 'var']);
 });
 
+test('catalog URL Var uses the ordered JSON array editor', async ({ page }) => {
+    await page.goto('/#/settings/zp_catalog_urls');
+    await expect(page.locator('.detail-promoted-property .json-array-view'))
+        .toContainText('https://github.com/zeropoint-os/catalog.git');
+
+    await page.getByRole('button', { name: /^edit$/i }).click();
+    await expect(page.locator('.composition-editor')).toHaveCount(0);
+    const rows = page.locator('.json-array-row');
+    await expect(rows).toHaveCount(1);
+    await expect(rows.first().locator('.widget-input')).toHaveValue(
+        'https://github.com/zeropoint-os/catalog.git',
+    );
+    await page.getByRole('button', { name: '+ add item' }).click();
+    await expect(rows).toHaveCount(2);
+    await rows.nth(1).locator('.widget-input').fill(
+        'https://example.invalid/catalog.git',
+    );
+    await page.getByRole('button', { name: 'move item 2 up' }).click();
+    await expect(rows.first().locator('.widget-input')).toHaveValue(
+        'https://example.invalid/catalog.git',
+    );
+    await page.getByRole('button', { name: 'remove item 1' }).click();
+    await expect(rows).toHaveCount(1);
+    await expect(rows.first().locator('.widget-input')).toHaveValue(
+        'https://github.com/zeropoint-os/catalog.git',
+    );
+});
+
 test('decorated node types use custom frontend creators', async ({ page }) => {
     await page.goto('/#/settings');
     await page.locator('.tile-add').click();
