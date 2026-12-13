@@ -27,6 +27,19 @@ PERMS_BITS = ("r", "w", "d")
 _PERMS_ALPHABET = set("rwd*-")
 
 
+def _decode_output(type_path: str | None, value: Dict[str, Any]) -> Any:
+    if not type_path:
+        return value
+    try:
+        module_name, _, qualname = type_path.rpartition(".")
+        output_type: Any = importlib.import_module(module_name)
+        for part in qualname.split("."):
+            output_type = getattr(output_type, part)
+        return output_type(**value)
+    except (ImportError, AttributeError, TypeError, ValueError):
+        return value
+
+
 class NodeExists(ValueError):
     """Raised by dag.add() when a node with the requested id already exists.
 
@@ -85,6 +98,7 @@ class NodeEntry:
     # Node whose successful resolve produced this definition. None for
     # user-authored and statically seeded nodes.
     producer_id: Optional[str] = None
+    default_property: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -182,7 +196,8 @@ class DAG:
             parents: Optional[List[str]] = None,
             perms: str = "***",
             tags: Optional[Iterable[str]] = None,
-            producer_id: Optional[str] = None) -> str:
+            producer_id: Optional[str] = None,
+            default_property: Optional[str] = None) -> str:
         """Add a new node with type-checked edges.
 
         Raises:
@@ -248,6 +263,7 @@ class DAG:
         entry.perms = perms
         entry.tags = set(tags) if tags else set()
         entry.producer_id = producer_id
+        entry.default_property = default_property
         if self._store:
             from zeropoint_agent.graph_store import StoredNode
             config = {k: v for k, v in node.__dict__.items() if not k.startswith("_")}
@@ -257,7 +273,8 @@ class DAG:
                     node_class=f"{type(node).__module__}.{type(node).__name__}",
                     config=config, perms=entry.perms,
                     tags=sorted(entry.tags),
-                    producer_id=producer_id))
+                    producer_id=producer_id,
+                    default_property=default_property))
                 for parent_id in parents:
                     self._store.add_edge(parent_id, node_id)
 
@@ -298,10 +315,9 @@ class DAG:
             stored_tags = getattr(stored, "tags", None) or []
             entry.tags = set(stored_tags)
             entry.producer_id = getattr(stored, "producer_id", None)
+            entry.default_property = getattr(stored, "default_property", None)
             if getattr(stored, "output", None) is not None:
-                from zeropoint_agent.promise import decode_output
-
-                entry.output = decode_output(
+                entry.output = _decode_output(
                     getattr(stored, "output_type", None),
                     stored.output,
                 )
@@ -366,6 +382,7 @@ class DAG:
                         perms=spec.perms,
                         tags=spec.tags,
                         producer_id=producer_id,
+                        default_property=spec.default_property,
                     )
                     added.add(node_id)
                 else:
@@ -398,6 +415,7 @@ class DAG:
                             parents=[*spec.parents, *external_parents],
                             perms=spec.perms,
                             tags=spec.tags,
+                            default_property=spec.default_property,
                         )
                         node = self._instantiate_produced(spec)
                     definition_changed = (
@@ -407,6 +425,7 @@ class DAG:
                         or existing.parents != list(spec.parents)
                         or existing.perms != spec.perms
                         or existing.tags != set(spec.tags)
+                        or existing.default_property != spec.default_property
                     )
                     if definition_changed:
                         self._replace_produced_node(
@@ -519,6 +538,7 @@ class DAG:
                     perms=spec.perms,
                     tags=list(spec.tags),
                     producer_id=producer_id,
+                    default_property=spec.default_property,
                 ),
                 list(spec.parents),
             )
@@ -538,6 +558,7 @@ class DAG:
         entry.perms = spec.perms
         entry.tags = set(spec.tags)
         entry.producer_id = producer_id
+        entry.default_property = spec.default_property
 
     def _compute_path(self, node: INode, parents: List[str]) -> str:
         """Compute a node's path from its Namespace parents.
@@ -631,85 +652,6 @@ class DAG:
             result = self._resolve_node(node_id, entry, mode)
             results[node_id] = result.status
         return results
-
-    def verify_node_promise(self, node_id: str, input_val, mode: ResolveMode, context):
-        """Start one node's verification phase."""
-        from zeropoint_agent.promise import Promise
-
-        entry = self._nodes[node_id]
-        try:
-            logger.info(f"Verifying {node_id} ({type(entry.node).__name__})")
-            return entry.node.verify_promise(input_val, mode, context)
-        except Exception as error:
-            logger.error(f"✗ {node_id} — verification failed: {error}")
-            return Promise.resolved(NodeResult.failed(str(error)))
-
-    def resolve_node_promise(self, node_id: str, input_val, mode: ResolveMode, context):
-        """Start one ready node's resolution phase."""
-        from zeropoint_agent.promise import Promise
-
-        entry = self._nodes[node_id]
-        node = entry.node
-        try:
-            if mode == ResolveMode.DRY_RUN:
-                mock_result = node.resolve(input_val, ResolveMode.MOCK)
-                if isinstance(mock_result, Promise):
-                    if mock_result.is_pending:
-                        raise RuntimeError("mock resolve returned a pending Promise")
-                    mock_result = mock_result.result()
-                result = NodeResult()
-                result.status = NodeStatus.PENDING
-                result.output = mock_result.output
-                self.apply_promise_result(node_id, result, mode)
-                logger.info(f"~ {node_id} — would change (dry run)")
-                return Promise.resolved(result)
-
-            entry.status = NodeStatus.RUNNING
-            entry.error = None
-            logger.info(f"Resolving {node_id} ({type(node).__name__})")
-            return node.resolve_promise(input_val, mode, context)
-        except Exception as error:
-            logger.error(f"✗ {node_id} — failed: {error}")
-            result = NodeResult.failed(str(error))
-            self.apply_promise_result(node_id, result, mode)
-            return Promise.resolved(result)
-
-    def remove_node_promise(self, node_id: str, input_val, mode: ResolveMode, context):
-        """Start durable teardown while retaining the node until success."""
-        from zeropoint_agent.promise import Promise
-
-        entry = self._nodes[node_id]
-        try:
-            entry.status = NodeStatus.RUNNING
-            entry.error = None
-            logger.info(f"Removing {node_id} ({type(entry.node).__name__})")
-            promise = entry.node.remove_promise(input_val, mode, context)
-            if promise.is_resolved:
-                result = promise.result()
-                entry.status = result.status
-                entry.error = result.error
-            return promise
-        except Exception as error:
-            logger.error(f"✗ {node_id} — removal failed: {error}")
-            result = NodeResult.failed(str(error))
-            entry.status = result.status
-            entry.error = result.error
-            return Promise.resolved(result)
-
-    def apply_promise_result(
-        self,
-        node_id: str,
-        result: NodeResult,
-        mode: ResolveMode,
-    ) -> None:
-        """Publish a resolved Promise into the in-memory DAG."""
-        entry = self._nodes[node_id]
-        entry.status = result.status
-        entry.output = result.output
-        entry.error = result.error
-        if mode != ResolveMode.MOCK:
-            for unit in result.systemd_units:
-                self._write_systemd_unit(unit)
 
     def _resolve_node(self, node_id: str, entry: NodeEntry, mode: ResolveMode) -> NodeResult:
         """Resolve a single node — the legacy synchronous processor."""
@@ -810,11 +752,19 @@ class DAG:
         if not self._store:
             return
         output_dict = None
+        output_type = None
         if entry.output is not None:
-            output_dict = asdict(entry.output) if hasattr(entry.output, "__dataclass_fields__") else None
+            output_dict = (
+                asdict(entry.output)
+                if hasattr(entry.output, "__dataclass_fields__")
+                else entry.output if isinstance(entry.output, dict) else None
+            )
+            output_type = (
+                f"{type(entry.output).__module__}.{type(entry.output).__qualname__}"
+            )
         self._store.update_status(
             node_id, status=entry.status.value,
-            output=output_dict, error=entry.error)
+            output=output_dict, output_type=output_type, error=entry.error)
 
     def _write_systemd_unit(self, unit) -> None:
         """Write a systemd unit file."""

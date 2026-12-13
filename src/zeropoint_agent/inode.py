@@ -6,11 +6,8 @@ Edges are type-checked bindings: parent.O must match child.I.
 dag.add() is the compiler — validates types at construction time.
 dag.resolve() is the runtime — propagates values through the graph.
 
-Node resolution is exposed uniformly as Promise[NodeResult[O]]. Existing
-synchronous nodes still implement resolve() and are wrapped as immediately
-resolved Promises; long-running nodes override resolve_promise() and submit a
-durable Job. NodeResult bundles output, status, deferred systemd work and any
-domain error.
+Node execution returns NodeResult[O]. The durable Resolve command DAG owns
+ordering, persistence, pause/cancel boundaries, and recovery.
 """
 
 from abc import ABC, abstractmethod
@@ -20,6 +17,7 @@ from typing import Any, ClassVar, Dict, Generic, TypeVar, Optional, List
 
 I = TypeVar("I")  # Input type (parent's output contract)
 O = TypeVar("O")  # Output type (this node's contract)
+NodeType = TypeVar("NodeType", bound=type)
 
 
 # ---------------------------------------------------------------------------
@@ -47,6 +45,22 @@ def readonly(default: Any = MISSING, *,
     if default is MISSING:
         return field(metadata=md, **kwargs)
     return field(default=default, metadata=md, **kwargs)
+
+
+def default_property(name: str):
+    """Mark one existing resource property for promoted client presentation."""
+    def decorate(node_type: NodeType) -> NodeType:
+        node_type.default_property = name
+        return node_type
+    return decorate
+
+
+def friendly_name(name: str):
+    """Mark one existing resource property as the node's display name."""
+    def decorate(node_type: NodeType) -> NodeType:
+        node_type.friendly_name_property = name
+        return node_type
+    return decorate
 
 
 class ResolveMode(Enum):
@@ -122,6 +136,7 @@ class ProducedNode:
     parents: List[str] = field(default_factory=list)
     perms: str = "***"
     tags: List[str] = field(default_factory=list)
+    default_property: Optional[str] = None
 
     @classmethod
     def from_node(
@@ -132,6 +147,7 @@ class ProducedNode:
         parents: Optional[List[str]] = None,
         perms: str = "***",
         tags: Optional[List[str]] = None,
+        default_property: Optional[str] = None,
     ) -> "ProducedNode":
         return cls(
             id=node_id,
@@ -144,6 +160,7 @@ class ProducedNode:
             parents=list(parents or []),
             perms=perms,
             tags=list(tags or []),
+            default_property=default_property,
         )
 
 
@@ -214,6 +231,7 @@ class NodeResult(Generic[O]):
         parents: Optional[List[str]] = None,
         perms: str = "***",
         tags: Optional[List[str]] = None,
+        default_property: Optional[str] = None,
     ) -> "NodeResult[O]":
         self.produced_nodes.append(ProducedNode.from_node(
             node_id,
@@ -221,6 +239,11 @@ class NodeResult(Generic[O]):
             parents=parents,
             perms=perms,
             tags=tags,
+            default_property=(
+                node.default_property
+                if default_property is None
+                else default_property
+            ),
         ))
         return self
 
@@ -265,6 +288,9 @@ class INode(ABC, Generic[I, O]):
     # ClassVar so dataclass-based subclasses don't accidentally promote
     # this to an init field.
     default_perms: ClassVar[str] = "***"
+    default_property: ClassVar[Optional[str]] = None
+    friendly_name_property: ClassVar[Optional[str]] = None
+    refresh_on_resolve: ClassVar[bool] = False
 
     # Identity. Set by dag.add() (and rehydrate) so a node knows where
     # it lives in the graph without needing the DAG to pass it in.
@@ -301,34 +327,6 @@ class INode(ABC, Generic[I, O]):
         """
         ...
 
-    def resolve_promise(self, input: I, mode: ResolveMode, context):
-        """Return this node's result through the uniform Promise contract.
-
-        Existing synchronous nodes keep implementing ``resolve`` and are
-        wrapped as already-resolved Promises. Long-running nodes override this
-        hook and submit a durable Job through ``context.jobs``.
-        """
-        from zeropoint_agent.promise import Promise
-
-        result = self.resolve(input, mode)
-        if isinstance(result, Promise):
-            return result
-        return Promise.resolved(result)
-
-    def verify_promise(self, input: I, mode: ResolveMode, context):
-        """Return verification through the uniform Promise contract.
-
-        Existing nodes remain synchronous until they opt into durable verify
-        Jobs. Parent inputs are available here even though legacy verify()
-        cannot accept them.
-        """
-        from zeropoint_agent.promise import Promise
-
-        result = self.verify(mode)
-        if isinstance(result, Promise):
-            return result
-        return Promise.resolved(result)
-
     @abstractmethod
     def verify(self, mode: ResolveMode) -> NodeResult[O]:
         """
@@ -349,20 +347,6 @@ class INode(ABC, Generic[I, O]):
         May return PENDING_REBOOT with systemd units for deferred teardown.
         """
         ...
-
-    def remove_promise(self, input: I, mode: ResolveMode, context):
-        """Return removal through the same typed Promise contract.
-
-        Synchronous nodes are wrapped immediately. Nodes with durable teardown
-        override this hook and submit a Job while remaining in the graph until
-        the Promise resolves successfully.
-        """
-        from zeropoint_agent.promise import Promise
-
-        result = self.remove(mode)
-        if isinstance(result, Promise):
-            return result
-        return Promise.resolved(result)
 
     def on_config_changed(self, old_config: dict, new_config: dict,
                           mode: ResolveMode) -> None:

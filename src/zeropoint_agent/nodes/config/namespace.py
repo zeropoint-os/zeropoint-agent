@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any, List, Optional
 
 from zeropoint_agent.inode import INode, NodeResult, ResolveMode
 
@@ -43,10 +43,14 @@ class Namespace(INode[Any, NamespaceResult]):
             └── zp_module_id (inherits "modules/redis")
 
     Namespace does no other work. Its presence in the graph defines
-    addressing; its resolution just emits the path it represents.
+    addressing; its resolution just emits the path it represents. The
+    optional description gives human-facing views useful context without
+    changing namespace identity or resolution.
     """
 
     name: str
+    description: Optional[str] = None
+    creatable_child_types: Optional[List[str]] = None
 
     def resolve(self, input: Any, mode: ResolveMode) -> NodeResult[NamespaceResult]:
         inherited = _inherited_path(input)

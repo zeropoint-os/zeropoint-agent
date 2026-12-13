@@ -4,6 +4,9 @@ services:
       context: ..
       dockerfile: Dockerfile
       target: develop
+    ports:
+      - "2370:2370"
+      - "3030:3030"
     # GPU passthrough is intentionally omitted for CPU-only development hosts.
     # A local Compose override can add the NVIDIA runtime when available.
     privileged: true

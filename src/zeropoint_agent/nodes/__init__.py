@@ -13,9 +13,15 @@ from zeropoint_agent.nodes.system import (
     SystemDocker, DockerNetwork, NvidiaGpu, AmdGpu, SystemEnvoy, Reboot,
 )
 from zeropoint_agent.nodes.hw import (
-    Disks,
+    DiskInventory,
+    GpuInventory,
     HardwareDevice,
     HardwareInventory,
+    IntelGpu,
+    NetworkInventory,
+    PciInventory,
+    SystemInventory,
+    UsbInventory,
     Disk,
     Partition,
     Format,
@@ -23,7 +29,7 @@ from zeropoint_agent.nodes.hw import (
     MountDir,
 )
 from zeropoint_agent.nodes.config import (
-    Var, Namespace, NamespacedVar, OutputVar, DirectoryVar,
+    Var, Namespace, NamespacedVar, OutputVar, DirectoryVar, LinkNode,
 )
 from zeropoint_agent.nodes.user import Module, Terraform, Exposure, Service
 
@@ -31,9 +37,11 @@ __all__ = [
     "ShellScript",
     "SystemDocker", "DockerNetwork", "NvidiaGpu", "AmdGpu", "SystemEnvoy",
     "Reboot",
-    "Disks", "HardwareDevice", "HardwareInventory",
+    "DiskInventory", "GpuInventory", "NetworkInventory",
+    "PciInventory", "SystemInventory", "UsbInventory",
+    "HardwareDevice", "HardwareInventory", "IntelGpu",
     "Disk", "Partition", "Format", "Mount", "MountDir",
     "Var", "NamespacedVar", "OutputVar", "DirectoryVar",
-    "Namespace",
+    "Namespace", "LinkNode",
     "Module", "Terraform", "Exposure", "Service",
 ]

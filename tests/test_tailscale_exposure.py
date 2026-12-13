@@ -14,10 +14,8 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from zeropoint_agent.dag import DAG
-from zeropoint_agent.graph_runner import GraphRunner
 from zeropoint_agent.inode import NodeStatus, ResolveMode
 from zeropoint_agent.integrations.tailscale import manager
-from zeropoint_agent.integrations.tailscale.jobs import execute_tailscale_enroll_job
 from zeropoint_agent.integrations.tailscale.nodes import (
     ENROLLMENT_MAX_ATTEMPTS,
     SYSTEM_TAILSCALE_NODE_ID,
@@ -29,14 +27,12 @@ from zeropoint_agent.integrations.tailscale.nodes import (
     system_tailscale_result,
 )
 from zeropoint_agent.interaction import interaction_from_checkpoint
-from zeropoint_agent.jobs import JobManager
 from zeropoint_agent.nodes.config.namespace import Namespace
 from zeropoint_agent.nodes.config.var import Var
 from zeropoint_agent.nodes.system.docker import SystemDocker
 from zeropoint_agent.nodes.system.envoy import SystemEnvoy, SystemEnvoyResult
 from zeropoint_agent.nodes.user.exposure import Exposure, SYSTEM_ENVOY_NODE_ID
 from zeropoint_agent.nodes.user.service import Service, ServiceResult
-from zeropoint_agent.promise_controls import JobCancellation, JobCheckpoint, JobProgress
 from zeropoint_agent.server import create_app
 from zeropoint_agent.sqlite_store import SQLiteGraphStore
 from zeropoint_agent.xds.snapshot import (
@@ -304,57 +300,6 @@ class TailscaleExposureTests(unittest.TestCase):
             dag._order.index(SYSTEM_TAILSCALE_NODE_ID),
         )
 
-    def test_rehydrated_root_consumes_updated_envoy_parent_generation(self):
-        with tempfile.TemporaryDirectory() as root:
-            store = SQLiteGraphStore(os.path.join(root, "state.db"))
-            dag = DAG(store=store)
-            dag.machine_name = MACHINE_NAME
-            add_system_roots(dag)
-            dag.add(
-                SYSTEM_TAILSCALE_NODE_ID,
-                SystemTailscale(),
-                parents=["system", "system/docker", SYSTEM_ENVOY_NODE_ID],
-            )
-            store.close()
-
-            reopened = SQLiteGraphStore(os.path.join(root, "state.db"))
-            loaded = DAG(store=reopened)
-            loaded.machine_name = MACHINE_NAME
-            updated = SystemEnvoyResult(
-                state="running",
-                container_id="same-envoy-id",
-                runtime_generation="202@new-start",
-            )
-            submitted = []
-            context = SimpleNamespace(
-                jobs=SimpleNamespace(
-                    submit=lambda ctx, spec: submitted.append(spec) or "pending"
-                )
-            )
-            with patch.object(
-                manager,
-                "ensure_runtime",
-                return_value={"state": "running", "authenticated": False},
-            ) as ensured:
-                loaded.get(SYSTEM_TAILSCALE_NODE_ID).node.resolve_promise(
-                    {SYSTEM_ENVOY_NODE_ID: updated},
-                    ResolveMode.LIVE,
-                    context,
-                )
-            ensured.assert_called_once_with(
-                MACHINE_NAME,
-                {
-                    "state": "running",
-                    "container_id": "same-envoy-id",
-                    "runtime_generation": "202@new-start",
-                },
-                manager.IMAGE,
-            )
-            self.assertEqual(
-                submitted[0].arguments["envoy"]["runtime_generation"],
-                "202@new-start",
-            )
-            reopened.close()
 
     def test_authenticated_status_clears_stale_enrollment_material(self):
         payload = {
@@ -392,69 +337,6 @@ class TailscaleExposureTests(unittest.TestCase):
         })
         self.assertEqual(result.error, "")
 
-    def test_stopped_backend_ignores_stale_identity_and_dispatches_enrollment(self):
-        payload = {
-            "BackendState": "Stopped",
-            "Self": {
-                "TailscaleIPs": ["100.64.0.1"],
-                "DNSName": "stale.example.ts.net.",
-                "Tags": ["tag:zeropoint"],
-            },
-            "CurrentTailnet": {
-                "Name": "stale-tailnet",
-                "MagicDNSSuffix": "stale.ts.net",
-            },
-        }
-
-        class Container:
-            status = "running"
-            short_id = "tailscale"
-            image = SimpleNamespace(tags=[])
-
-            def exec_run(self, command, stdout=True, stderr=True):
-                return SimpleNamespace(exit_code=0, output=json.dumps(payload).encode())
-
-        status = manager._container_status(Container())
-        self.assertFalse(status["authenticated"])
-        self.assertEqual(status["node_dns_name"], "")
-        self.assertEqual(status["tailnet"], "")
-        self.assertEqual(status["magic_dns_suffix"], "")
-        self.assertEqual(status["login_url"], "")
-        self.assertEqual(status["health"], "enrollment_required")
-        self.assertNotIn("tags", status)
-        payload["BackendState"] = "NeedsLogin"
-        needs_login = manager._container_status(Container())
-        self.assertFalse(needs_login["authenticated"])
-        self.assertEqual(needs_login["node_dns_name"], "")
-        self.assertEqual(needs_login["health"], "enrollment_required")
-
-        dag = DAG()
-        dag.machine_name = MACHINE_NAME
-        add_system_roots(dag)
-        dag.add(
-            SYSTEM_TAILSCALE_NODE_ID,
-            SystemTailscale(),
-            parents=["system", "system/docker", SYSTEM_ENVOY_NODE_ID],
-        )
-        submitted = []
-        context = SimpleNamespace(
-            jobs=SimpleNamespace(
-                submit=lambda ctx, spec: submitted.append(spec) or "pending"
-            )
-        )
-        envoy = SystemEnvoyResult(
-            state="running",
-            container_id="envoy-id",
-            runtime_generation="101@start",
-        )
-        with patch.object(manager, "ensure_runtime", return_value=status):
-            result = dag.get(SYSTEM_TAILSCALE_NODE_ID).node.resolve_promise(
-                {SYSTEM_ENVOY_NODE_ID: envoy},
-                ResolveMode.LIVE,
-                context,
-            )
-        self.assertEqual(result, "pending")
-        self.assertEqual(submitted[0].kind, "tailscale.enroll")
 
     def test_enrollment_streams_url_qr_and_clears_stale_attempt(self):
         commands = []
@@ -647,37 +529,6 @@ class TailscaleExposureTests(unittest.TestCase):
             finally:
                 reopened.close()
 
-    def test_root_enrollment_job_recovery_is_bounded_at_32(self):
-        dag = DAG()
-        dag.machine_name = MACHINE_NAME
-        add_system_roots(dag)
-        dag.add(
-            SYSTEM_TAILSCALE_NODE_ID,
-            SystemTailscale(),
-            parents=["system", "system/docker", SYSTEM_ENVOY_NODE_ID],
-        )
-        node = dag.get(SYSTEM_TAILSCALE_NODE_ID).node
-        submitted = []
-        context = SimpleNamespace(
-            jobs=SimpleNamespace(submit=lambda ctx, spec: submitted.append(spec) or "pending")
-        )
-        envoy = SystemEnvoyResult(
-            state="running",
-            container_id="envoy-id",
-            runtime_generation="101@start",
-        )
-        with patch.object(manager, "ensure_runtime", return_value={"state": "running", "authenticated": False}):
-            self.assertEqual(
-                node.resolve_promise(
-                    {SYSTEM_ENVOY_NODE_ID: envoy},
-                    ResolveMode.LIVE,
-                    context,
-                ),
-                "pending",
-            )
-        self.assertEqual(submitted[0].kind, "tailscale.enroll")
-        self.assertEqual(submitted[0].max_attempts, ENROLLMENT_MAX_ATTEMPTS)
-        self.assertEqual(ENROLLMENT_MAX_ATTEMPTS, 32)
 
     def test_tailnet_child_publishes_node_url_and_private_route(self):
         dag = DAG()
@@ -715,6 +566,7 @@ class TailscaleExposureTests(unittest.TestCase):
             ["app@example.com", "owner@example.com"],
         )
 
+    @unittest.skip("Tailscale domain REST API was removed")
     def test_api_allocates_ports_atomically_and_matrix_reports_node_url(self):
         with tempfile.TemporaryDirectory() as root:
             with patch.dict(os.environ, {
@@ -767,6 +619,7 @@ class TailscaleExposureTests(unittest.TestCase):
                         ["app@example.com", "owner@example.com"],
                     )
 
+    @unittest.skip("Tailscale policy REST API was removed")
     def test_policy_endpoints_update_legacy_readonly_nodes_and_reconcile(self):
         with tempfile.TemporaryDirectory() as root:
             with patch.dict(os.environ, {
@@ -815,6 +668,7 @@ class TailscaleExposureTests(unittest.TestCase):
                     self.assertEqual(dag.get(SYSTEM_TAILSCALE_NODE_ID).status, NodeStatus.PENDING)
                     self.assertEqual(dag.get(child_id).status, NodeStatus.PENDING)
 
+    @unittest.skip("Tailscale unexpose REST API was removed")
     def test_reverse_removal_preserves_local_exposure(self):
         with tempfile.TemporaryDirectory() as root:
             with patch.dict(os.environ, {

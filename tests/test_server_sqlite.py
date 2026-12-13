@@ -1,393 +1,540 @@
-"""Application startup and API persistence through SQLite."""
+"""REST API integration against the SQLite-backed desired/applied graph."""
 
 from __future__ import annotations
 
 import os
-import sqlite3
-import sys
 import tempfile
 import time
 import unittest
-from pathlib import Path
-from unittest.mock import patch
+from contextlib import contextmanager
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from fastapi.testclient import TestClient
 
-from fastapi.testclient import TestClient  # noqa: E402
-from zeropoint_agent.handlers.events import _encode_sse_event  # noqa: E402
-from zeropoint_agent.inode import ProducedNode  # noqa: E402
-from zeropoint_agent.module_installer import ModuleChildPlan  # noqa: E402
-from zeropoint_agent.nodes.config.var import Var  # noqa: E402
-from zeropoint_agent.server import create_app  # noqa: E402
+from zeropoint_agent.server import create_app
 
-os.environ.setdefault("ZEROPOINT_MDNS_ADVERTISE", "0")
+
+_ACTIVE = {
+    "queued",
+    "running",
+    "waiting",
+    "pause_requested",
+    "cancel_requested",
+}
 
 
 class ServerSQLiteTests(unittest.TestCase):
-    def test_event_ledger_rest_resource_and_sse_encoding(self):
+    @contextmanager
+    def client(self, *, seed: bool = False):
         with tempfile.TemporaryDirectory() as root:
-            with patch.dict(os.environ, {
-                "ZEROPOINT_ROOT_PATH": root,
-                "ZEROPOINT_MODE": "mock",
-                "ZEROPOINT_XDS_PORT": "0",
-            }, clear=False):
-                app = create_app()
-                with TestClient(app) as client:
-                    client.post("/api/graph/nodes", json={
-                        "id": "settings",
-                        "type": "namespace",
-                        "config": {"name": "settings"},
-                        "parents": [],
-                        "perms": "rwd",
-                    })
-                    client.post("/api/graph/resolve", json={"mode": "mock"})
-                    response = client.get(
-                        "/api/events",
-                        params={"aggregate_type": "graph_run"},
-                    )
-                    self.assertEqual(response.status_code, 200, response.text)
-                    body = response.json()
-                    self.assertGreaterEqual(len(body["events"]), 2)
-                    self.assertEqual(
-                        body["next_sequence"],
-                        body["events"][-1]["sequence"],
-                    )
-                    self.assertTrue(all(
-                        event["aggregate_type"] == "graph_run"
-                        for event in body["events"]
-                    ))
-                    encoded = _encode_sse_event(body["events"][0])
-                    self.assertIn(
-                        f"id: {body['events'][0]['sequence']}\n",
-                        encoded,
-                    )
-                    self.assertIn(
-                        f"event: {body['events'][0]['event_type']}\n",
-                        encoded,
-                    )
-                    self.assertIn(
-                        "/api/events/stream",
-                        client.get("/openapi.json").json()["paths"],
-                    )
+            previous = {
+                key: os.environ.get(key)
+                for key in (
+                    "ZEROPOINT_ROOT_PATH",
+                    "ZEROPOINT_MODE",
+                    "ZEROPOINT_MDNS_ADVERTISE",
+                    "ZEROPOINT_SEED_ROOTS",
+                )
+            }
+            os.environ["ZEROPOINT_ROOT_PATH"] = root
+            os.environ["ZEROPOINT_MODE"] = "mock"
+            os.environ["ZEROPOINT_MDNS_ADVERTISE"] = "0"
+            if seed:
+                os.environ["ZEROPOINT_SEED_ROOTS"] = "1"
+            else:
+                os.environ.pop("ZEROPOINT_SEED_ROOTS", None)
+            try:
+                with TestClient(create_app()) as client:
+                    yield client
+            finally:
+                for key, value in previous.items():
+                    if value is None:
+                        os.environ.pop(key, None)
+                    else:
+                        os.environ[key] = value
 
-    def test_seeded_hardware_roots_resolve_on_startup(self):
-        with tempfile.TemporaryDirectory() as root:
-            with patch.dict(os.environ, {
-                "ZEROPOINT_ROOT_PATH": root,
-                "ZEROPOINT_MODE": "mock",
-                "ZEROPOINT_SEED_ROOTS": "1",
-                "ZEROPOINT_XDS_PORT": "0",
-            }, clear=False):
-                app = create_app()
-                with TestClient(app) as client:
-                    self.assertEqual(client.get("/api/dag").status_code, 404)
-                    graph = client.get("/api/graph").json()
-                    node_ids = {node["id"] for node in graph["nodes"]}
-                    self.assertIn("hardware/disks", node_ids)
-                    self.assertIn("hardware/gpus", node_ids)
-                    self.assertIn("hardware/networks", node_ids)
-                    self.assertIn("hardware/usbs", node_ids)
-                    self.assertIn("hardware/pcis", node_ids)
-                    self.assertIn("hardware/system", node_ids)
-                    startup = app.state.graph_runner.describe(
-                        app.state.startup_run.id
-                    )
-                    self.assertEqual(startup["status"], "succeeded")
+    def wait_for_resolve(self, client: TestClient) -> dict:
+        for _ in range(200):
+            response = client.get("/api/graph/resolve")
+            self.assertEqual(response.status_code, 200, response.text)
+            value = response.json()
+            if value["status"] not in _ACTIVE:
+                return value
+            time.sleep(0.01)
+        self.fail("Resolve did not complete")
 
-    def test_reboot_run_is_a_persisted_pending_reboot_promise(self):
-        with tempfile.TemporaryDirectory() as root:
-            with patch.dict(os.environ, {
-                "ZEROPOINT_ROOT_PATH": root,
-                "ZEROPOINT_MODE": "mock",
-                "ZEROPOINT_XDS_PORT": "0",
-            }, clear=False):
-                app = create_app()
-                with TestClient(app) as client:
-                    system = client.post("/api/graph/nodes", json={
-                        "id": "system",
-                        "type": "namespace",
-                        "config": {"name": "system"},
-                        "parents": [],
-                        "perms": "rw-",
-                    })
-                    self.assertEqual(system.status_code, 200, system.text)
-                    response = client.post(
-                        "/api/runs/reboot",
-                        json={"mode": "mock"},
-                    )
-                    self.assertEqual(response.status_code, 202, response.text)
-                    body = response.json()
-                    self.assertEqual(body["status"], "succeeded")
-                    self.assertTrue(body["needs_reboot"])
-                    self.assertEqual(
-                        body["reboot_nodes"],
-                        ["system/reboot"],
-                    )
-                    reboot = next(
-                        node for node in body["nodes"]
-                        if node["id"] == "system/reboot"
-                    )
-                    self.assertEqual(reboot["status"], "pending_reboot")
-                    stored = client.get(
-                        "/api/graph/nodes/system/reboot"
-                    ).json()
-                    self.assertEqual(stored["status"], "pending_reboot")
+    @staticmethod
+    def create_namespace(client: TestClient, node_id: str) -> None:
+        response = client.post("/api/graph/nodes", json={
+            "id": node_id,
+            "type": "namespace",
+            "config": {"name": node_id.rsplit("/", 1)[-1]},
+            "parents": [],
+            "perms": "rwd",
+        })
+        if response.status_code != 200:
+            raise AssertionError(response.text)
 
-    def test_module_endpoint_returns_run_before_promise_preparation(self):
-        with tempfile.TemporaryDirectory() as root:
-            plan = ModuleChildPlan(
-                specs=[
-                    ProducedNode.from_node(
-                        "modules/demo/message",
-                        Var(name="message", value="hello"),
-                        parents=["modules/demo"],
-                    )
-                ],
-                wired_existing_nodes=[],
+    def test_public_api_is_graph_and_current_resolve_only(self):
+        paths = set(create_app().openapi()["paths"])
+        self.assertIn("/api/graph/resolve", paths)
+        self.assertIn("/api/graph/resolve/cancel", paths)
+        self.assertIn("/api/graph/resolve/pause", paths)
+        self.assertIn("/api/graph/resolve/resume", paths)
+        self.assertIn("/api/reboot", paths)
+        for removed in (
+            "/api/events",
+            "/api/jobs",
+            "/api/promises",
+            "/api/hw/disks",
+            "/api/node-types",
+            "/api/modules",
+            "/api/expose",
+            "/api/links/{node_id}",
+            "/api/tailscale",
+            "/api/graph/operations/{operation_id}",
+        ):
+            self.assertNotIn(removed, paths)
+
+    def test_delete_mutates_desired_state_then_resolve_removes_applied_state(self):
+        with self.client() as client:
+            self.create_namespace(client, "root")
+            started = client.post("/api/graph/resolve")
+            self.assertEqual(started.status_code, 202, started.text)
+            first = self.wait_for_resolve(client)
+            self.assertEqual(first["status"], "succeeded")
+            self.assertEqual(first["diff"]["added"], ["root"])
+
+            deleted = client.delete("/api/graph/nodes/root")
+            self.assertEqual(deleted.status_code, 200, deleted.text)
+            self.assertEqual(deleted.json()["deleted"], ["root"])
+            self.assertEqual(client.get("/api/graph/nodes/root").status_code, 404)
+
+            started = client.post("/api/graph/resolve")
+            self.assertEqual(started.status_code, 202, started.text)
+            second = self.wait_for_resolve(client)
+            self.assertEqual(second["status"], "succeeded")
+            self.assertEqual(second["diff"]["removed"], ["root"])
+            self.assertEqual(second["nodes"][0]["action"], "remove")
+
+    def test_generic_graph_update_reparents_a_var_link(self):
+        with self.client() as client:
+            self.create_namespace(client, "settings")
+            for node_id, value in (("settings/source", "source"), ("settings/target", "target")):
+                response = client.post("/api/graph/nodes", json={
+                    "id": node_id,
+                    "type": "var",
+                    "config": {"name": node_id.rsplit("/", 1)[-1], "value": value},
+                    "parents": ["settings"],
+                    "perms": "rwd",
+                })
+                self.assertEqual(response.status_code, 200, response.text)
+
+            linked = client.put("/api/graph/nodes/settings/source", json={
+                "type": "var",
+                "config": {"value": None},
+                "parents": ["settings", "settings/target"],
+            })
+            self.assertEqual(linked.status_code, 200, linked.text)
+            node = client.get("/api/graph/nodes/settings/source").json()
+            self.assertEqual(node["parents"], ["settings"])
+            self.assertIn("settings/target", node["links"])
+
+    def test_var_composition_derives_links_and_renders_references(self):
+        with self.client() as client:
+            self.create_namespace(client, "settings")
+            target = client.post("/api/graph/nodes", json={
+                "id": "settings/target",
+                "type": "var",
+                "config": {"name": "target", "value": "world"},
+                "parents": ["settings"],
+                "perms": "rwd",
+            })
+            self.assertEqual(target.status_code, 200, target.text)
+            source = client.post("/api/graph/nodes", json={
+                "id": "settings/source",
+                "type": "var",
+                "config": {
+                    "name": "source",
+                    "value": {
+                        "kind": "composition",
+                        "parts": [
+                            {"literal": "Hello "},
+                            {"ref": "settings/target"},
+                            {"literal": "!"},
+                        ],
+                    },
+                },
+                "parents": ["settings"],
+                "perms": "rwd",
+            })
+            self.assertEqual(source.status_code, 200, source.text)
+            source_node = client.get(
+                "/api/graph/nodes/settings/source"
+            ).json()
+            self.assertIn("settings/target", source_node["links"])
+
+            started = client.post("/api/graph/resolve")
+            self.assertEqual(started.status_code, 202, started.text)
+            self.assertEqual(self.wait_for_resolve(client)["status"], "succeeded")
+            resolved = client.get(
+                "/api/graph/nodes/settings/source"
+            ).json()
+            self.assertEqual(resolved["output"]["value"], "Hello world!")
+
+    def test_var_composition_update_rejects_reference_cycles(self):
+        with self.client() as client:
+            self.create_namespace(client, "settings")
+            for node_id in ("settings/a", "settings/b"):
+                created = client.post("/api/graph/nodes", json={
+                    "id": node_id,
+                    "type": "var",
+                    "config": {
+                        "name": node_id.rsplit("/", 1)[-1],
+                        "value": node_id,
+                    },
+                    "parents": ["settings"],
+                })
+                self.assertEqual(created.status_code, 200, created.text)
+
+            b_links_a = client.put("/api/graph/nodes/settings/b", json={
+                "type": "var",
+                "config": {
+                    "value": {
+                        "kind": "composition",
+                        "parts": [{"ref": "settings/a"}],
+                    },
+                },
+            })
+            self.assertEqual(b_links_a.status_code, 200, b_links_a.text)
+            self.assertIn(
+                "settings/a",
+                client.get("/api/graph/nodes/settings/b").json()["links"],
             )
-            with (
-                patch.dict(os.environ, {
-                    "ZEROPOINT_ROOT_PATH": root,
-                    "ZEROPOINT_MODE": "live",
-                    "ZEROPOINT_XDS_PORT": "0",
-                }, clear=False),
-                patch(
-                    "zeropoint_agent.nodes.user.module_definition."
-                    "build_module_child_plan",
-                    return_value=plan,
-                ),
-            ):
-                app = create_app()
-                with TestClient(app) as client:
-                    modules = client.post("/api/graph/nodes", json={
-                        "id": "modules",
-                        "type": "namespace",
-                        "config": {"name": "modules"},
-                        "parents": [],
-                        "perms": "rwd",
-                    })
-                    self.assertEqual(modules.status_code, 200, modules.text)
-                    response = client.post("/api/modules", json={
-                        "module_id": "demo",
-                        "source": (
-                            "https://example.invalid/demo.git@"
-                            "0123456789abcdef0123456789abcdef01234567"
-                        ),
-                        "resolve": True,
-                    })
-                    self.assertEqual(response.status_code, 200, response.text)
-                    run_id = response.json()["run_id"]
-                    self.assertIn(
-                        response.json()["status"],
-                        {"running", "waiting", "succeeded"},
-                    )
 
-                    deadline = time.monotonic() + 3
-                    while time.monotonic() < deadline:
-                        run = client.get(f"/api/runs/{run_id}").json()
-                        if run["status"] in {
-                            "succeeded",
-                            "failed",
-                            "cancelled",
-                            "superseded",
-                        }:
-                            break
-                        time.sleep(0.02)
-                    else:
-                        self.fail({
-                            "run": client.get(f"/api/runs/{run_id}").json(),
-                            "jobs": client.get("/api/jobs").json(),
-                            "promises": client.get("/api/promises").json(),
-                        })
-                    self.assertEqual(run["status"], "succeeded", run)
-
-                    module = client.get(
-                        "/api/graph/nodes/modules/demo"
-                    ).json()
-                    child = client.get(
-                        "/api/graph/nodes/modules/demo/message"
-                    ).json()
-                    self.assertEqual(module["type"], "Module")
-                    self.assertEqual(child["producer_id"], "modules/demo")
-
-    def test_delete_uses_persistent_removal_run(self):
-        with tempfile.TemporaryDirectory() as root:
-            with patch.dict(os.environ, {
-                "ZEROPOINT_ROOT_PATH": root,
-                "ZEROPOINT_MODE": "mock",
-                "ZEROPOINT_XDS_PORT": "0",
-            }, clear=False):
-                app = create_app()
-                with TestClient(app) as client:
-                    client.post("/api/graph/nodes", json={
-                        "id": "settings",
-                        "type": "namespace",
-                        "config": {"name": "settings"},
-                        "parents": [],
-                        "perms": "rwd",
-                    })
-                    client.post("/api/graph/nodes", json={
-                        "id": "settings/value",
-                        "type": "var",
-                        "config": {"name": "value", "value": "old"},
-                        "parents": ["settings"],
-                        "perms": "rwd",
-                    })
-                    deleted = client.delete("/api/graph/settings")
-                    self.assertEqual(deleted.status_code, 200, deleted.text)
-                    body = deleted.json()
-                    self.assertEqual(body["status"], "succeeded")
-                    self.assertEqual(body["operation"], "remove")
-                    self.assertEqual(
-                        client.get("/api/graph/nodes/settings").status_code,
-                        404,
-                    )
-                    self.assertEqual(
-                        client.get("/api/graph/nodes/settings/value").status_code,
-                        404,
-                    )
-
-    def test_live_shell_run_resumes_from_job_completion(self):
-        with tempfile.TemporaryDirectory() as root:
-            marker = Path(root) / "shell-finished"
-            with patch.dict(os.environ, {
-                "ZEROPOINT_ROOT_PATH": root,
-                "ZEROPOINT_MODE": "live",
-                "ZEROPOINT_XDS_PORT": "0",
-            }, clear=False):
-                app = create_app()
-                with TestClient(app) as client:
-                    added = client.post("/api/graph/nodes", json={
-                        "id": "script",
-                        "type": "shell",
-                        "config": {
-                            "exec_cmd": f"sleep 0.1; touch {marker}",
-                            "verify_cmd": f"test -f {marker}",
-                            "timeout": 2,
+            indirect_cycle = client.put(
+                "/api/graph/nodes/settings/a",
+                json={
+                    "type": "var",
+                    "config": {
+                        "value": {
+                            "kind": "composition",
+                            "parts": [{"ref": "settings/b"}],
                         },
-                        "parents": [],
-                        "perms": "rwd",
-                    })
-                    self.assertEqual(added.status_code, 200, added.text)
-                    started = client.post("/api/graph/resolve", json={})
-                    self.assertEqual(started.status_code, 200, started.text)
-                    run_id = started.json()["run_id"]
-                    self.assertEqual(started.json()["mode"], "live")
-                    self.assertFalse(started.json()["needs_reboot"])
-                    self.assertEqual(
-                        client.get("/api/graph").status_code,
-                        200,
-                    )
-                    self.assertEqual(
-                        client.get("/api/graph").status_code,
-                        200,
-                    )
-                    deadline = time.monotonic() + 3
-                    while time.monotonic() < deadline:
-                        run = client.get(f"/api/runs/{run_id}").json()
-                        if run["status"] == "succeeded":
-                            break
-                        time.sleep(0.02)
-                    else:
-                        self.fail("live shell graph run did not complete")
-                    self.assertTrue(marker.exists())
-                    with sqlite3.connect(Path(root) / "data" / "state.db") as connection:
-                        job_status = connection.execute(
-                            "SELECT status FROM jobs"
-                        ).fetchone()[0]
-                        controls = connection.execute(
-                            """
-                            SELECT id, cancellation_kind, pause_kind,
-                                   progress_kind, checkpoint_kind
-                            FROM promises
-                            """
-                        ).fetchone()
-                    self.assertEqual(job_status, "succeeded")
-                    self.assertEqual(controls[1], "shell-process-group")
-                    self.assertEqual(controls[2], "unsupported")
-                    self.assertEqual(controls[3], "shell-phases")
-                    self.assertEqual(controls[4], "unsupported")
-                    handle = app.state.jobs.promise_handle(controls[0])
-                    self.assertEqual(
-                        type(handle.cancellation).__name__,
-                        "ShellScriptCancellation",
-                    )
-                    self.assertFalse(hasattr(handle.pausing, "pause"))
+                    },
+                },
+            )
+            self.assertEqual(
+                indirect_cycle.status_code,
+                400,
+                indirect_cycle.text,
+            )
 
-    def test_api_uses_state_db_and_rehydrates_nodes(self):
-        with tempfile.TemporaryDirectory() as root:
-            with patch.dict(os.environ, {
-                "ZEROPOINT_ROOT_PATH": root,
-                "ZEROPOINT_MODE": "mock",
-                "ZEROPOINT_XDS_PORT": "0",
-            }, clear=False):
-                app = create_app()
-                with TestClient(app) as client:
-                    response = client.post("/api/graph/nodes", json={
-                        "id": "settings",
-                        "type": "namespace",
-                        "config": {"name": "settings"},
-                        "parents": [],
-                        "perms": "rwd",
-                    })
-                    self.assertEqual(response.status_code, 200, response.text)
-                    self.assertTrue(app.state.store.has_node("settings"))
-                    meta = client.get("/api/meta")
-                    self.assertEqual(meta.status_code, 200, meta.text)
-                    first_agent_id = meta.json()["agent_id"]
-                    self.assertTrue(first_agent_id.startswith("zp_"))
-                    self.assertEqual(meta.json()["security_mode"], "trusted_lan")
-                    variable = client.post("/api/graph/nodes", json={
-                        "id": "settings/value",
-                        "type": "var",
-                        "config": {"name": "value", "value": "old"},
-                        "parents": ["settings"],
-                        "perms": "rwd",
-                    })
-                    self.assertEqual(variable.status_code, 200, variable.text)
+            self_cycle = client.put("/api/graph/nodes/settings/a", json={
+                "type": "var",
+                "config": {
+                    "value": {
+                        "kind": "composition",
+                        "parts": [{"ref": "settings/a"}],
+                    },
+                },
+            })
+            self.assertEqual(self_cycle.status_code, 400, self_cycle.text)
 
-                    resolved = client.post(
-                        "/api/runs/resolve", json={"mode": "mock"}
-                    )
-                    self.assertEqual(resolved.status_code, 202, resolved.text)
-                    run_id = resolved.json()["run_id"]
-                    self.assertEqual(resolved.json()["status"], "succeeded")
-                    run = client.get(f"/api/runs/{run_id}")
-                    self.assertEqual(run.status_code, 200, run.text)
-                    self.assertEqual(run.json()["summary"]["success"], 2)
+    def test_namespace_default_property_is_instance_metadata(self):
+        with self.client() as client:
+            created = client.post("/api/graph/nodes", json={
+                "id": "hardware",
+                "type": "namespace",
+                "config": {"name": "hardware"},
+                "default_property": "children",
+                "perms": "rwd",
+            })
+            self.assertEqual(created.status_code, 200, created.text)
+            node = client.get("/api/graph/nodes/hardware").json()
+            self.assertEqual(node["type"], "Namespace")
+            self.assertEqual(node["default_property"], "children")
 
-                    updated = client.put(
-                        "/api/graph/settings/value",
-                        json={"config": {"value": "new"}},
-                    )
-                    self.assertEqual(updated.status_code, 200, updated.text)
-                    client.post("/api/graph/resolve", json={"mode": "mock"})
-                    historical = client.get(f"/api/runs/{run_id}").json()
-                    old_value = next(
-                        node["output"]["value"]
-                        for node in historical["nodes"]
-                        if node["id"] == "settings/value"
-                    )
-                    self.assertEqual(old_value, "old")
+            updated = client.put("/api/graph/nodes/hardware", json={
+                "type": "namespace",
+                "default_property": "links",
+            })
+            self.assertEqual(updated.status_code, 200, updated.text)
+            node = client.get("/api/graph/nodes/hardware").json()
+            self.assertEqual(node["default_property"], "links")
 
-                state_db = Path(root) / "data" / "state.db"
-                self.assertTrue(state_db.exists())
+    def test_namespace_without_effective_write_rejects_new_children(self):
+        with self.client() as client:
+            hardware = client.post("/api/graph/nodes", json={
+                "id": "hardware",
+                "type": "namespace",
+                "config": {"name": "hardware"},
+                "perms": "rwd",
+            })
+            self.assertEqual(hardware.status_code, 200, hardware.text)
+            existing = client.post("/api/graph/nodes", json={
+                "id": "hardware/existing",
+                "type": "namespace",
+                "config": {"name": "existing"},
+                "parents": ["hardware"],
+                "perms": "rwd",
+            })
+            self.assertEqual(existing.status_code, 200, existing.text)
 
-                with sqlite3.connect(state_db) as connection:
-                    count = connection.execute(
-                        "SELECT COUNT(*) FROM nodes"
-                    ).fetchone()[0]
-                self.assertEqual(count, 2)
+            updated = client.put("/api/graph/nodes/hardware", json={
+                "type": "namespace",
+                "perms": "r*d",
+            })
+            self.assertEqual(updated.status_code, 200, updated.text)
+            hardware_node = client.get("/api/graph/nodes/hardware").json()
+            self.assertEqual(hardware_node["effective_perms"], "r-d")
+            existing_node = client.get(
+                "/api/graph/nodes/hardware/existing"
+            ).json()
+            self.assertEqual(existing_node["effective_perms"], "rwd")
 
-                second_app = create_app()
-                with TestClient(second_app) as client:
-                    response = client.get("/api/graph/nodes/settings")
-                    self.assertEqual(response.status_code, 200, response.text)
-                    self.assertEqual(response.json()["id"], "settings")
-                    self.assertEqual(
-                        client.get("/api/meta").json()["agent_id"],
-                        first_agent_id,
-                    )
+            rejected = client.post("/api/graph/nodes", json={
+                "id": "hardware/new",
+                "type": "namespace",
+                "config": {"name": "new"},
+                "parents": ["hardware"],
+                "perms": "rwd",
+            })
+            self.assertEqual(rejected.status_code, 403, rejected.text)
+
+    def test_namespace_enforces_creatable_child_type_allowlist(self):
+        with self.client() as client:
+            modules = client.post("/api/graph/nodes", json={
+                "id": "modules",
+                "type": "namespace",
+                "config": {
+                    "name": "modules",
+                    "creatable_child_types": ["module"],
+                },
+                "perms": "rwd",
+            })
+            self.assertEqual(modules.status_code, 200, modules.text)
+
+            rejected = client.post("/api/graph/nodes", json={
+                "id": "modules/not_a_module",
+                "type": "var",
+                "config": {"name": "not_a_module", "value": "no"},
+                "parents": ["modules"],
+                "perms": "rwd",
+            })
+            self.assertEqual(rejected.status_code, 403, rejected.text)
+
+            bypass_rejected = client.post("/api/graph/nodes", json={
+                "id": "modules/unparented_var",
+                "type": "var",
+                "config": {"name": "unparented_var", "value": "no"},
+                "parents": [],
+                "perms": "rwd",
+            })
+            self.assertEqual(
+                bypass_rejected.status_code,
+                403,
+                bypass_rejected.text,
+            )
+
+            accepted = client.post("/api/graph/nodes", json={
+                "id": "modules/example",
+                "type": "module",
+                "config": {
+                    "name": "example",
+                    "source": "https://example.invalid/module.git",
+                },
+                "parents": ["modules"],
+                "perms": "rwd",
+            })
+            self.assertEqual(accepted.status_code, 200, accepted.text)
+            updated_module = client.put(
+                "/api/graph/nodes/modules/example",
+                json={
+                    "type": "module",
+                    "perms": "rwd",
+                },
+            )
+            self.assertEqual(
+                updated_module.status_code,
+                200,
+                updated_module.text,
+            )
+
+    def test_created_namespace_inherits_owner_presentation_and_policy(self):
+        with self.client() as client:
+            settings = client.post("/api/graph/nodes", json={
+                "id": "settings",
+                "type": "namespace",
+                "config": {
+                    "name": "settings",
+                    "creatable_child_types": ["namespace", "var"],
+                },
+                "perms": "rwd",
+            })
+            self.assertEqual(settings.status_code, 200, settings.text)
+
+            created = client.post("/api/graph/nodes", json={
+                "id": "settings/nested",
+                "type": "namespace",
+                "config": {"name": "nested"},
+                "parents": ["settings"],
+            })
+            self.assertEqual(created.status_code, 200, created.text)
+            nested = client.get(
+                "/api/graph/nodes/settings/nested"
+            ).json()
+            self.assertEqual(nested["default_property"], "children")
+            self.assertEqual(
+                nested["config"]["creatable_child_types"],
+                ["namespace", "var"],
+            )
+            self.assertEqual(nested["perms"], "rwd")
+
+            rejected = client.post("/api/graph/nodes", json={
+                "id": "settings/nested/module",
+                "type": "module",
+                "config": {
+                    "name": "module",
+                    "source": (
+                        "https://example.invalid/module.git@"
+                        "0123456789abcdef0123456789abcdef01234567"
+                    ),
+                },
+                "parents": ["settings/nested"],
+            })
+            self.assertEqual(rejected.status_code, 403, rejected.text)
+
+    def test_public_node_creation_defaults_to_deletable_permissions(self):
+        with self.client() as client:
+            self.create_namespace(client, "settings")
+            created = client.post("/api/graph/nodes", json={
+                "id": "settings/user_var",
+                "type": "var",
+                "config": {"name": "user_var", "value": "hello"},
+                "parents": ["settings"],
+            })
+            self.assertEqual(created.status_code, 200, created.text)
+            node = client.get("/api/graph/nodes/settings/user_var").json()
+            self.assertEqual(node["perms"], "rwd")
+            self.assertEqual(node["effective_perms"], "rwd")
+            deleted = client.delete("/api/graph/nodes/settings/user_var")
+            self.assertEqual(deleted.status_code, 200, deleted.text)
+
+    def test_seeded_catalog_urls_are_promoted_and_editable(self):
+        with self.client(seed=True) as client:
+            node = client.get(
+                "/api/graph/nodes/settings/zp_catalog_urls"
+            ).json()
+            self.assertEqual(
+                node["config"]["value"],
+                ["https://github.com/zeropoint-os/catalog.git"],
+            )
+            self.assertEqual(node["default_property"], "value")
+            self.assertEqual(node["perms"], "rw-")
+
+    def test_resolve_runs_invalidated_unchanged_descendants(self):
+        with self.client() as client:
+            root = client.post("/api/graph/nodes", json={
+                "id": "root",
+                "type": "namespace",
+                "config": {"name": "root", "description": "before"},
+                "perms": "rwd",
+            })
+            self.assertEqual(root.status_code, 200, root.text)
+            child = client.post("/api/graph/nodes", json={
+                "id": "root/value",
+                "type": "var",
+                "config": {"name": "value", "value": "hello"},
+                "parents": ["root"],
+                "perms": "rwd",
+            })
+            self.assertEqual(child.status_code, 200, child.text)
+            started = client.post("/api/graph/resolve")
+            self.assertEqual(started.status_code, 202, started.text)
+            self.assertEqual(self.wait_for_resolve(client)["status"], "succeeded")
+
+            updated = client.put("/api/graph/nodes/root", json={
+                "type": "namespace",
+                "config": {"description": "after"},
+            })
+            self.assertEqual(updated.status_code, 200, updated.text)
+            self.assertEqual(
+                client.get("/api/graph/nodes/root/value").json()["status"],
+                "pending",
+            )
+
+            started = client.post("/api/graph/resolve")
+            self.assertEqual(started.status_code, 202, started.text)
+            completed = self.wait_for_resolve(client)
+            self.assertEqual(completed["status"], "succeeded")
+            commands = {
+                node["id"]: node["status"] for node in completed["nodes"]
+            }
+            self.assertEqual(commands["root"], "succeeded")
+            self.assertEqual(commands["root/value"], "succeeded")
+            self.assertEqual(
+                client.get("/api/graph/nodes/root/value").json()["status"],
+                "success",
+            )
+
+    def test_friendly_name_uses_declared_property_and_is_optional(self):
+        with self.client() as client:
+            created = client.post("/api/graph/nodes", json={
+                "id": "hardware/disks/verbatim",
+                "type": "disk",
+                "config": {
+                    "stable_id": "usb-Verbatim_STORE_N_GO",
+                    "name": "Verbatim STORE N GO",
+                },
+                "perms": "r--",
+            })
+            self.assertEqual(created.status_code, 200, created.text)
+            disk = client.get(
+                "/api/graph/nodes/hardware/disks/verbatim"
+            ).json()
+            self.assertEqual(disk["friendly_name_property"], "name")
+            self.assertEqual(disk["friendly_name"], "Verbatim STORE N GO")
+
+            partition = client.post("/api/graph/nodes", json={
+                "id": "hardware/disks/verbatim/partition_1",
+                "type": "partition",
+                "config": {
+                    "number": 1,
+                    "size_mb": 1024,
+                    "stable_id": "usb-Verbatim_STORE_N_GO-part1",
+                },
+                "parents": ["hardware/disks/verbatim"],
+                "perms": "rwd",
+            })
+            self.assertEqual(partition.status_code, 200, partition.text)
+            part = client.get(
+                "/api/graph/nodes/hardware/disks/verbatim/partition_1"
+            ).json()
+            self.assertEqual(part["friendly_name_property"], "display_name")
+            self.assertEqual(part["friendly_name"], "partition 1")
+
+            namespace = client.post("/api/graph/nodes", json={
+                "id": "plain",
+                "type": "namespace",
+                "config": {"name": "plain"},
+                "perms": "rwd",
+            })
+            self.assertEqual(namespace.status_code, 200, namespace.text)
+            plain = client.get("/api/graph/nodes/plain").json()
+            self.assertIsNone(plain["friendly_name_property"])
+            self.assertIsNone(plain["friendly_name"])
+
+    def test_reboot_is_top_level_and_uses_current_resolve(self):
+        with self.client(seed=True) as client:
+            response = client.post("/api/reboot")
+            self.assertEqual(response.status_code, 200, response.text)
+            completed = self.wait_for_resolve(client)
+            self.assertEqual(completed["status"], "succeeded")
+            reboot = next(
+                node for node in completed["nodes"]
+                if node["id"] == "system/reboot"
+            )
+            self.assertEqual(reboot["node_status"], "pending_reboot")
 
 
 if __name__ == "__main__":

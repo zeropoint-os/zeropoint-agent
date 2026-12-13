@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Any, Literal, Optional, TypedDict, Union
+from datetime import datetime
+from enum import Enum
+from typing import Annotated, Any, Dict, List, Literal, Optional, TypedDict, Union
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, Field
+
+from zeropoint_agent.json_types import JsonValue
 
 
 class UrlQrInteraction(TypedDict):
@@ -80,26 +84,65 @@ InteractionModel = Annotated[
 ]
 
 
-class PromiseRestResource(BaseModel):
-    model_config = ConfigDict(extra="allow")
-    status: str
-    interaction: Optional[InteractionModel] = None
+class ResolveStatus(str, Enum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    WAITING = "waiting"
+    PAUSE_REQUESTED = "pause_requested"
+    PAUSED = "paused"
+    CANCEL_REQUESTED = "cancel_requested"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
 
 
-class GraphRunNodeRestResource(BaseModel):
-    model_config = ConfigDict(extra="allow")
+class ResolveCommandResponse(BaseModel):
     id: str
-    status: str
-    interaction: Optional[InteractionModel] = None
-    promise: Optional[PromiseRestResource] = None
+    action: Literal["resolve", "remove"]
+    status: Literal[
+        "queued",
+        "blocked",
+        "running",
+        "succeeded",
+        "failed",
+        "cancelled",
+        "skipped",
+    ]
+    node_status: Optional[str] = None
+    progress: float
+    result: Optional[JsonValue] = None
+    error: Optional[JsonValue] = None
 
 
-class GraphRunRestResource(BaseModel):
-    model_config = ConfigDict(extra="allow")
-    run_id: str
-    status: str
-    interaction_required: bool = False
-    nodes: list[GraphRunNodeRestResource]
+class GraphDiffResponse(BaseModel):
+    added: List[str]
+    updated: List[str]
+    removed: List[str]
+    unchanged: List[str]
+
+
+class ResolveResponse(BaseModel):
+    ok: bool
+    accepted: bool
+    status: ResolveStatus
+    target_revision: int
+    desired_revision: int
+    applied_revision: int
+    created_at: datetime
+    started_at: Optional[datetime] = None
+    updated_at: datetime
+    completed_at: Optional[datetime] = None
+    diff: GraphDiffResponse
+    summary: Dict[str, int]
+    needs_reboot: bool
+    nodes: List[ResolveCommandResponse]
+    error: Optional[JsonValue] = None
+
+
+class DeleteNodesResponse(BaseModel):
+    ok: bool
+    deleted: List[str]
+    cascaded: List[str]
 
 
 _ALLOWED_FIELDS = {

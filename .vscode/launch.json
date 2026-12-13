@@ -2,46 +2,87 @@
     "version": "0.2.0",
     "configurations": [
         {
-            "name": "Zeropoint Agent (Live)",
+            "name": "Agent",
             "type": "debugpy",
             "request": "launch",
             "module": "zeropoint_agent",
             "console": "integratedTerminal",
             "cwd": "${workspaceFolder}",
             "justMyCode": false,
+            "subProcess": true,
             "env": {
                 "PYTHONPATH": "${workspaceFolder}/src",
                 "PYTHONUNBUFFERED": "1",
                 "ZEROPOINT_ROOT_PATH": "${workspaceFolder}",
                 "ZEROPOINT_MODE": "live",
-                "ZP_MODULE_STORAGE": "${workspaceFolder}/data/modules",
-                "ZP_MARKER_DIR": "${workspaceFolder}/data/markers"
+                "ZP_MODULE_STORAGE": "${workspaceFolder}/modules"
             },
-            "preLaunchTask": "ensure-defaults-live",
+            "preLaunchTask": "prepare-agent-live",
             "args": [
-                "serve"
+                "serve",
+                "--host",
+                "0.0.0.0",
+                "--port",
+                "2370",
+                "--reload"
             ]
         },
         {
-            "name": "Zeropoint Agent (Mock)",
-            "type": "debugpy",
+            "name": "WebUI Watch",
+            "type": "node",
             "request": "launch",
-            "module": "zeropoint_agent",
+            "runtimeExecutable": "npm",
+            "runtimeArgs": [
+                "run",
+                "dev"
+            ],
+            "cwd": "${workspaceFolder}/webui",
             "console": "integratedTerminal",
-            "cwd": "${workspaceFolder}",
-            "justMyCode": false,
-            "env": {
-                "PYTHONPATH": "${workspaceFolder}/src",
-                "PYTHONUNBUFFERED": "1",
-                "ZEROPOINT_ROOT_PATH": "${workspaceFolder}",
-                "ZEROPOINT_MODE": "mock",
-                "ZP_MODULE_STORAGE": "${workspaceFolder}/data/modules",
-                "ZP_MARKER_DIR": "${workspaceFolder}/data/markers"
-            },
-            "preLaunchTask": "ensure-defaults-mock",
+            "autoAttachChildProcesses": false
+        },
+        {
+            "name": "WebUI Server",
+            "type": "node",
+            "request": "launch",
+            "runtimeExecutable": "${workspaceFolder}/webui/node_modules/.bin/http-server",
             "args": [
-                "serve"
-            ]
+                "./dist",
+                "-p",
+                "3030",
+                "--proxy",
+                "http://127.0.0.1:2370"
+            ],
+            "cwd": "${workspaceFolder}/webui",
+            "console": "integratedTerminal",
+            "autoAttachChildProcesses": false,
+            "preLaunchTask": "build-webui"
+        },
+        {
+            "name": "WebUI Browser",
+            "type": "chrome",
+            "request": "launch",
+            "browserLaunchLocation": "ui",
+            "runtimeExecutable": "stable",
+            "url": "http://localhost:3030",
+            "webRoot": "${workspaceFolder}/webui",
+            "userDataDir": "${workspaceFolder}/.vscode/cache",
+            "sourceMaps": true,
+            "outFiles": [
+                "${workspaceFolder}/webui/dist/**/*.js"
+            ],
+            "preLaunchTask": "wait-for-webui"
+        }
+    ],
+    "compounds": [
+        {
+            "name": "Agent + WebUI",
+            "configurations": [
+                "Agent",
+                "WebUI Watch",
+                "WebUI Server",
+                "WebUI Browser"
+            ],
+            "stopAll": true
         }
     ]
 }

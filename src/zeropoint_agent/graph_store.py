@@ -29,6 +29,7 @@ class StoredNode:
     perms: str = "***"
     tags: List[str] = field(default_factory=list)
     producer_id: Optional[str] = None
+    default_property: Optional[str] = None
 
 
 class GraphStore(ABC):
@@ -91,6 +92,7 @@ class GraphStore(ABC):
         node_id: str,
         status: str,
         output: Optional[Dict[str, Any]] = None,
+        output_type: Optional[str] = None,
         error: Optional[str] = None,
     ) -> None:
         pass
@@ -116,15 +118,11 @@ class GraphStore(ABC):
         pass
 
     @abstractmethod
-    def get_desired_revision(self, node_id: str) -> int:
-        """Return the revision used to reject stale asynchronous results."""
-
-    @abstractmethod
-    def get_graph_revision(self) -> int:
-        """Return the monotonic revision of graph intent as a whole."""
-
-    @abstractmethod
-    def is_removal_pending(self, node_id: str) -> bool:
+    def set_default_property(
+        self,
+        node_id: str,
+        default_property: Optional[str],
+    ) -> None:
         pass
 
     @abstractmethod
@@ -133,6 +131,92 @@ class GraphStore(ABC):
 
     @abstractmethod
     def clear(self) -> None:
+        pass
+
+    @abstractmethod
+    def get_applied_graph_snapshot(self) -> Dict[str, Any]:
+        pass
+
+    @abstractmethod
+    def set_applied_graph_snapshot(self, snapshot: Dict[str, Any]) -> None:
+        pass
+
+    @abstractmethod
+    def get_graph_revisions(self) -> tuple[int, int]:
+        """Return the desired and applied graph revisions."""
+
+    @abstractmethod
+    def create_resolve_plan(
+        self,
+        resolve_id: str,
+        target_revision: int,
+        applied_graph: Dict[str, Any],
+        desired_graph: Dict[str, Any],
+        diff: Dict[str, Any],
+        commands: List[Dict[str, Any]],
+        dependencies: List[tuple[str, str]],
+    ) -> None:
+        pass
+
+    @abstractmethod
+    def get_current_resolve(self) -> Optional[Dict[str, Any]]:
+        pass
+
+    @abstractmethod
+    def list_resolve_commands(self, resolve_id: str) -> List[Dict[str, Any]]:
+        pass
+
+    @abstractmethod
+    def list_command_dependencies(
+        self,
+        resolve_id: str,
+    ) -> List[tuple[str, str]]:
+        pass
+
+    @abstractmethod
+    def get_resolve(self, resolve_id: str) -> Optional[Dict[str, Any]]:
+        pass
+
+    @abstractmethod
+    def get_latest_resolve(self) -> Optional[Dict[str, Any]]:
+        pass
+
+    @abstractmethod
+    def refresh_resolve_plan(
+        self,
+        resolve_id: str,
+        target_revision: int,
+        desired_graph: Dict[str, Any],
+        diff: Dict[str, Any],
+        commands: List[Dict[str, Any]],
+        dependencies: List[tuple[str, str]],
+    ) -> None:
+        pass
+
+    @abstractmethod
+    def update_resolve_status(
+        self,
+        resolve_id: str,
+        status: str,
+        error: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        pass
+
+    @abstractmethod
+    def update_command_status(
+        self,
+        resolve_id: str,
+        node_id: str,
+        status: str,
+        *,
+        result: Optional[Dict[str, Any]] = None,
+        error: Optional[Dict[str, Any]] = None,
+        progress: Optional[float] = None,
+    ) -> None:
+        pass
+
+    @abstractmethod
+    def recover_active_resolve(self) -> Optional[str]:
         pass
 
     @abstractmethod

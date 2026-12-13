@@ -52,24 +52,21 @@ def _emit(resp: requests.Response) -> None:
     sys.exit(code)
 
 
-_ACTIVE_RUN_STATUSES = {
-    "running", "waiting", "pause_requested", "paused", "cancel_requested"
+_ACTIVE_RESOLVE_STATUSES = {
+    "queued", "running", "waiting", "pause_requested", "paused",
+    "cancel_requested",
 }
 
 
-def _should_wait_for_run(method: str, path: str, body: Any) -> bool:
-    submits_run = (
+def _should_wait_for_resolve(method: str, path: str, body: Any) -> bool:
+    submits_resolve = (
         method.upper() == "POST"
-        and (
-            path.startswith("/api/graph/resolve")
-            or path in {"/api/modules", "/api/runs/resolve", "/api/runs/remove"}
-        )
-    ) or (method.upper() == "DELETE" and path.startswith("/api/graph/"))
+        and path in {"/api/graph/resolve", "/api/reboot"}
+    )
     return bool(
-        submits_run
+        submits_resolve
         and isinstance(body, dict)
-        and body.get("run_id")
-        and body.get("status") in _ACTIVE_RUN_STATUSES
+        and body.get("status") in _ACTIVE_RESOLVE_STATUSES
     )
 
 
@@ -102,25 +99,13 @@ def _request_in_process(method: str, path: str,
             body = resp.json()
         except ValueError:
             body = None
-        should_wait = _should_wait_for_run(method, path, body)
+        should_wait = _should_wait_for_resolve(method, path, body)
         if should_wait:
-            run_id = body["run_id"]
             while True:
-                current = client.get(f"/api/runs/{run_id}")
+                current = client.get("/api/graph/resolve")
                 current_body = current.json()
-                if current_body.get("status") not in _ACTIVE_RUN_STATUSES:
-                    if (
-                        path.startswith("/api/graph/resolve")
-                        or path == "/api/runs/resolve"
-                    ):
-                        resp = current
-                    else:
-                        body["run"] = current_body
-                        body["status"] = current_body.get("status")
-                        resp = _InProcessResponse(
-                            resp.status_code,
-                            json.dumps(body),
-                        )
+                if current_body.get("status") not in _ACTIVE_RESOLVE_STATUSES:
+                    resp = current
                     break
                 time.sleep(0.05)
         if isinstance(resp, _InProcessResponse):
@@ -128,30 +113,22 @@ def _request_in_process(method: str, path: str,
         return _InProcessResponse(resp.status_code, resp.text)
 
 
-def _wait_remote_run(method: str, path: str, response):
+def _wait_remote_resolve(method: str, path: str, response):
     try:
         body = response.json()
     except ValueError:
         return response
-    if not _should_wait_for_run(method, path, body):
+    if not _should_wait_for_resolve(method, path, body):
         return response
-    run_id = body["run_id"]
     while True:
         current = requests.get(
-            f"{_base_url()}/api/runs/{run_id}",
+            f"{_base_url()}/api/graph/resolve",
             timeout=10,
         )
         current.raise_for_status()
         current_body = current.json()
-        if current_body.get("status") not in _ACTIVE_RUN_STATUSES:
-            if (
-                path.startswith("/api/graph/resolve")
-                or path == "/api/runs/resolve"
-            ):
-                return current
-            body["run"] = current_body
-            body["status"] = current_body.get("status")
-            return _InProcessResponse(response.status_code, json.dumps(body))
+        if current_body.get("status") not in _ACTIVE_RESOLVE_STATUSES:
+            return current
         time.sleep(0.1)
 
 
@@ -175,7 +152,7 @@ def _request(method: str, path: str, **kwargs):
 
     try:
         response = requests.request(method, url, **kwargs)
-        return _wait_remote_run(method, path, response)
+        return _wait_remote_resolve(method, path, response)
     except requests.ConnectionError as e:
         if force_remote:
             click.echo(json.dumps({
@@ -234,7 +211,9 @@ def cli():
 @cli.command()
 @click.option("--host", default="0.0.0.0", help="Bind address")
 @click.option("--port", default=2370, type=int, help="Port")
-def serve(host: str, port: int):
+@click.option("--reload/--no-reload", default=False,
+              help="Reload the Agent when Python source changes.")
+def serve(host: str, port: int, reload: bool):
     """Start the API server (the one local command).
 
     The server owns the persistent DAG; CLI subcommands hit its REST API.
@@ -242,9 +221,20 @@ def serve(host: str, port: int):
     import uvicorn
     from zeropoint_agent.server import app, setup_logging
     logger = setup_logging()
+    os.environ["ZEROPOINT_AGENT_PORT"] = str(port)
     app.state.api_port = port
     logger.info("Zeropoint Agent starting...")
-    uvicorn.run(app, host=host, port=port, log_config=None)
+    if reload:
+        uvicorn.run(
+            "zeropoint_agent.server:app",
+            host=host,
+            port=port,
+            log_config=None,
+            reload=True,
+            reload_dirs=["src"],
+        )
+    else:
+        uvicorn.run(app, host=host, port=port, log_config=None)
 
 
 # --- node ----------------------------------------------------------------
@@ -284,9 +274,12 @@ def node_get(node_id: str):
               help='Permission string, 3 chars from r/w/d/*/-  (default "***").')
 @click.option("--tags", "tags", multiple=True,
               help="Creator-assigned tag for categorized views (repeatable).")
+@click.option("--default-property",
+              help="Existing resource property to promote in clients.")
 def node_add(node_type: str, node_id: str,
              parents: Tuple[str, ...], config_kvs: Tuple[str, ...],
-             perms: str, tags: Tuple[str, ...]):
+             perms: str, tags: Tuple[str, ...],
+             default_property: Optional[str]):
     """Create a new node. Errors 409 if the id already exists."""
     payload = {
         "id": node_id,
@@ -295,6 +288,7 @@ def node_add(node_type: str, node_id: str,
         "parents": list(parents),
         "perms": perms,
         "tags": list(tags),
+        "default_property": default_property,
     }
     _emit(_request("POST", "/api/graph/nodes", json=payload))
 
@@ -310,9 +304,12 @@ def node_add(node_type: str, node_id: str,
               help='Permission string, 3 chars from r/w/d/*/-  (default "***").')
 @click.option("--tags", "tags", multiple=True,
               help="Creator-assigned tag for categorized views (repeatable).")
+@click.option("--default-property",
+              help="Existing resource property to promote in clients.")
 def node_ensure(node_type: str, node_id: str,
                 parents: Tuple[str, ...], config_kvs: Tuple[str, ...],
-                perms: str, tags: Tuple[str, ...]):
+                perms: str, tags: Tuple[str, ...],
+                default_property: Optional[str]):
     """Create the node if absent; do nothing if it already exists.
 
     Same shape as `add`, but tolerates 409 (already-exists). Use this
@@ -326,6 +323,7 @@ def node_ensure(node_type: str, node_id: str,
         "parents": list(parents),
         "perms": perms,
         "tags": list(tags),
+        "default_property": default_property,
     }
     resp = _request("POST", "/api/graph/nodes", json=payload)
     if resp.status_code == 409:
@@ -341,21 +339,43 @@ def node_ensure(node_type: str, node_id: str,
               help="Config key=value to set (repeatable).")
 @click.option("--perms", "perms",
               help="New permissions string (3 chars from r/w/d/-/*).")
-def node_update(node_id: str, config_kvs: Tuple[str, ...], perms: Optional[str]):
+@click.option("--default-property",
+              help="Existing resource property to promote in clients.")
+def node_update(
+    node_id: str,
+    config_kvs: Tuple[str, ...],
+    perms: Optional[str],
+    default_property: Optional[str],
+):
     """Edit a node's config and/or permissions.
 
     Config changes reset the node (and descendants) to PENDING.
     """
     from urllib.parse import quote
-    body: Dict[str, Any] = {}
+    current = _request("GET", f"/api/graph/nodes/{quote(node_id, safe='/')}")
+    if not current.ok:
+        _emit(current)
+    class_name = current.json()["type"]
+    from zeropoint_agent.handlers import NODE_REGISTRY
+    node_type = next(
+        name for name, cls in NODE_REGISTRY.items()
+        if cls.__name__ == class_name
+    )
+    body: Dict[str, Any] = {"type": node_type}
     if config_kvs:
         body["config"] = _parse_kv(config_kvs)
     if perms is not None:
         body["perms"] = perms
-    if not body:
-        click.echo("error: nothing to update (need --config or --perms)", err=True)
+    if default_property is not None:
+        body["default_property"] = default_property
+    if len(body) == 1:
+        click.echo(
+            "error: nothing to update "
+            "(need --config, --perms or --default-property)",
+            err=True,
+        )
         sys.exit(2)
-    _emit(_request("PUT", f"/api/graph/{quote(node_id, safe='/')}", json=body))
+    _emit(_request("PUT", f"/api/graph/nodes/{quote(node_id, safe='/')}", json=body))
 
 
 @node.command("remove")
@@ -363,7 +383,7 @@ def node_update(node_id: str, config_kvs: Tuple[str, ...], perms: Optional[str])
 def node_remove(pattern: str):
     """Remove a node (or pattern of nodes). Cascading."""
     from urllib.parse import quote
-    _emit(_request("DELETE", f"/api/graph/{quote(pattern, safe='/*')}"))
+    _emit(_request("DELETE", f"/api/graph/nodes/{quote(pattern, safe='/*')}"))
 
 
 @node.command("verify")
@@ -388,22 +408,9 @@ def dag_status():
 
 
 @dag.command("resolve")
-@click.argument("pattern", required=False)
-@click.option("--mode", "mode", default=None,
-              type=click.Choice(["live", "dry_run", "mock"], case_sensitive=False),
-              help="Override server's default resolve mode.")
-def dag_resolve(pattern: Optional[str], mode: Optional[str]):
-    """Resolve the whole graph (or a pattern's subgraph)."""
-    body: Dict[str, Any] = {}
-    if mode:
-        body["mode"] = mode
-    if pattern:
-        from urllib.parse import quote
-        _emit(_request("POST",
-                       f"/api/graph/resolve/{quote(pattern, safe='/*')}",
-                       json=body))
-    else:
-        _emit(_request("POST", "/api/graph/resolve", json=body))
+def dag_resolve():
+    """Resolve the full desired graph."""
+    _emit(_request("POST", "/api/graph/resolve"))
 
 
 # --- module --------------------------------------------------------------
@@ -433,13 +440,20 @@ def module_add(module_id: str, source: str,
         k, v = kv.split("=", 1)
         overrides_dict[k] = v
     payload = {
-        "module_id": module_id,
-        "source": source,
-        "overrides": overrides_dict,
-        "resolve": resolve,
-        "parent_namespace": parent_namespace,
+        "id": f"{parent_namespace}/{module_id}",
+        "type": "module",
+        "config": {
+            "name": module_id,
+            "source": source,
+            "overrides": overrides_dict,
+        },
+        "parents": [parent_namespace],
+        "perms": "rwd",
     }
-    _emit(_request("POST", "/api/modules", json=payload))
+    response = _request("POST", "/api/graph/nodes", json=payload)
+    if not response.ok or not resolve:
+        _emit(response)
+    _emit(_request("POST", "/api/graph/resolve"))
 
 
 @module.command("remove")
@@ -450,77 +464,44 @@ def module_remove(module_id: str, parent_namespace: str):
     """Remove a module (cascading delete of its namespace subtree)."""
     from urllib.parse import quote
     target = f"{parent_namespace}/{module_id}"
-    _emit(_request("DELETE", f"/api/graph/{quote(target, safe='/*')}"))
+    _emit(_request("DELETE", f"/api/graph/nodes/{quote(target, safe='/*')}"))
 
 
 @cli.command("reboot")
-@click.option("--mode", default=None,
-              type=click.Choice(["live", "dry_run", "mock"]))
-def reboot_agent(mode: Optional[str]):
-    """Schedule an agent-managed reboot GraphRun."""
-    body = {"mode": mode} if mode else {}
-    _emit(_request("POST", "/api/runs/reboot", json=body))
+def reboot_agent():
+    """Schedule an agent-managed reboot Resolve."""
+    _emit(_request("POST", "/api/reboot"))
 
 
-# --- runs / jobs ---------------------------------------------------------
+# --- current Resolve -----------------------------------------------------
 
-@cli.group("run")
-def run_group():
-    """Inspect or cancel persistent graph runs."""
-
-
-@run_group.command("status")
-@click.argument("run_id")
-def run_status(run_id: str):
-    """Show a graph run and its node-level progress."""
-    _emit(_request("GET", f"/api/runs/{run_id}"))
+@cli.group("resolve")
+def resolve_group():
+    """Inspect or control the current Resolve."""
 
 
-@run_group.command("cancel")
-@click.argument("run_id")
-def run_cancel(run_id: str):
-    """Request cancellation of a graph run."""
-    _emit(_request("POST", f"/api/runs/{run_id}/cancel"))
+@resolve_group.command("status")
+def resolve_status():
+    """Show the current Resolve and command progress."""
+    _emit(_request("GET", "/api/graph/resolve"))
 
 
-@run_group.command("pause")
-@click.argument("run_id")
-def run_pause(run_id: str):
-    """Pause scheduling after active non-pausable Jobs settle."""
-    _emit(_request("POST", f"/api/runs/{run_id}/pause"))
+@resolve_group.command("cancel")
+def resolve_cancel():
+    """Request cancellation of the current Resolve."""
+    _emit(_request("POST", "/api/graph/resolve/cancel"))
 
 
-@run_group.command("resume")
-@click.argument("run_id")
-def run_resume(run_id: str):
-    """Resume a paused graph run."""
-    _emit(_request("POST", f"/api/runs/{run_id}/resume"))
+@resolve_group.command("pause")
+def resolve_pause():
+    """Pause scheduling at the next command boundary."""
+    _emit(_request("POST", "/api/graph/resolve/pause"))
 
 
-@cli.group("job")
-def job_group():
-    """Inspect or cancel durable jobs."""
-
-
-@job_group.command("status")
-@click.argument("job_id")
-def job_status(job_id: str):
-    _emit(_request("GET", f"/api/jobs/{job_id}"))
-
-
-@job_group.command("cancel")
-@click.argument("job_id")
-def job_cancel(job_id: str):
-    _emit(_request("POST", f"/api/jobs/{job_id}/cancel"))
-
-
-# --- detect --------------------------------------------------------------
-
-@cli.command()
-@click.argument("kind")
-def detect(kind: str):
-    """Probe a host-derived value (arch, gpu-vendor)."""
-    _emit(_request("GET", f"/api/detect/{kind}"))
+@resolve_group.command("resume")
+def resolve_resume():
+    """Resume the paused current Resolve."""
+    _emit(_request("POST", "/api/graph/resolve/resume"))
 
 
 def _safe_json(resp: requests.Response) -> Any:

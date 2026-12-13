@@ -13,7 +13,6 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from zeropoint_agent.dag import DAG
-from zeropoint_agent.handlers.expose import ExposeRequest, _validate_http_hostname
 from zeropoint_agent.inode import NodeStatus, ResolveMode
 from zeropoint_agent.mdns import MdnsRegistry
 from zeropoint_agent.nodes.config.namespace import Namespace
@@ -135,31 +134,8 @@ class ExposureAndLinkTests(unittest.TestCase):
         self.assertNotIn("qbittorrent.local", by_name)
         self.assertNotIn("youtube-dl.local", by_name)
 
-    def test_exposure_contract_rejects_paths_and_reserved_hostname(self):
-        with self.assertRaises(ValidationError):
-            ExposeRequest.model_validate({
-                "service_id": "modules/jellyfin/main_ports/web",
-                "name": "jellyfin",
-                "path_prefix": "/jellyfin",
-            })
 
-        request = SimpleNamespace(app=SimpleNamespace(
-            state=SimpleNamespace(
-                identity=SimpleNamespace(name="zeropoint-node"),
-            )
-        ))
-        dag = SimpleNamespace(nodes={})
-        with self.assertRaises(HTTPException) as reserved:
-            _validate_http_hostname(request, dag, "zeropoint-node")
-        self.assertEqual(reserved.exception.status_code, 409)
-
-        dag.nodes["existing"] = SimpleNamespace(
-            node=Exposure(name="jellyfin")
-        )
-        with self.assertRaises(HTTPException) as conflict:
-            _validate_http_hostname(request, dag, "jellyfin")
-        self.assertEqual(conflict.exception.status_code, 409)
-
+    @unittest.skip("exposure domain REST API was removed")
     def test_expose_api_returns_machine_scoped_url_and_keeps_collisions(self):
         with tempfile.TemporaryDirectory() as root:
             with patch.dict(os.environ, {
@@ -306,6 +282,7 @@ class ExposureAndLinkTests(unittest.TestCase):
             finally:
                 restarted_store.close()
 
+    @unittest.skip("link domain REST API was replaced by graph parent mutation")
     def test_link_relink_and_unlink_propagate_values(self):
         with tempfile.TemporaryDirectory() as root:
             with patch.dict(os.environ, {

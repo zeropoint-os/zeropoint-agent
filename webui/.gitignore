@@ -1,0 +1,8 @@
+# Dependencies and generated build output
+/node_modules/
+/dist/
+
+# Playwright test artifacts
+/test-results/
+/playwright-report/
+/playwright/.cache/

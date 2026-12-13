@@ -3,7 +3,7 @@
 #
 # Tears down every docker container the agent has spun up, removes the
 # SQLite state database and module data, then reseeds the canonical graph
-# through the normal CLI/API transaction path in scripts/defaults.sh.
+# through the normal CLI/API transaction path in scripts/defaults.py.
 #
 # Usage:
 #   bash scripts/reset.sh
@@ -51,7 +51,7 @@ echo "==> reseeding default graph ..."
 # The CLI falls back to an in-process FastAPI app while no server is running.
 # That creates data/state.db and applies each seed operation through the same
 # validation and SQLite transactions used by normal API clients.
-bash "$WORKSPACE_ROOT/scripts/defaults.sh"
+python "$WORKSPACE_ROOT/scripts/defaults.py"
 
 echo
 echo "Reset complete. Restart your agent (debug session or 'zeropoint-agent serve')"

@@ -73,6 +73,20 @@ class Var(INode[Any, VarResult[T]], Generic[T]):
     value: Optional[T] = None
 
     def resolve(self, input: Any, mode: ResolveMode) -> NodeResult[VarResult[T]]:
+        from zeropoint_agent.value_composition import (
+            is_composition,
+            render_composition,
+        )
+
+        if is_composition(self.value):
+            try:
+                rendered = render_composition(self.value, input)
+            except ValueError as error:
+                return NodeResult.failed(f"Var {self.name}: {error}")
+            return NodeResult.success(
+                VarResult(name=self.name, value=rendered)  # type: ignore[arg-type]
+            )
+
         # Literal mode.
         if self.value is not None:
             return NodeResult.success(VarResult(name=self.name, value=self.value))
@@ -86,6 +100,22 @@ class Var(INode[Any, VarResult[T]], Generic[T]):
             f"Var {self.name} has no value and no Var parent to forward from")
 
     def verify(self, mode: ResolveMode) -> NodeResult[VarResult[T]]:
+        from zeropoint_agent.value_composition import (
+            composition_references,
+            is_composition,
+            render_composition,
+        )
+
+        if is_composition(self.value):
+            if composition_references(self.value):
+                return NodeResult.pending_reboot(
+                    VarResult(name=self.name, value=None)  # type: ignore[arg-type]
+                )
+            return NodeResult.success(VarResult(
+                name=self.name,
+                value=render_composition(self.value, None),  # type: ignore[arg-type]
+            ))
+
         # Literal is always verified; anything else needs resolve.
         if self.value is not None:
             return NodeResult.success(VarResult(name=self.name, value=self.value))

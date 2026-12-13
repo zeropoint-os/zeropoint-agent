@@ -1,13 +1,7 @@
 #!/usr/bin/env bash
 # Host-side devcontainer initializeCommand.
 #
-# Generates the ignored Compose override used for host-specific settings:
-#   - worktree Git metadata mounted at the same absolute host path; and
-#   - NVIDIA runtime/device reservations when the host Docker daemon exposes
-#     the nvidia runtime.
-#
-# A normal CPU-only clone receives a no-op override. Idempotent and safe to
-# re-run. See wiki: patterns/devcontainer-worktree-git-mount.
+# Generates the host-specific Compose override for worktree and NVIDIA settings.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

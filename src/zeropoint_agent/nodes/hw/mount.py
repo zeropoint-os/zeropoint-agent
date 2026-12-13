@@ -6,7 +6,6 @@ from dataclasses import asdict, dataclass
 from typing import Dict
 
 from zeropoint_agent.inode import INode, NodeResult, ResolveMode
-from zeropoint_agent.jobs import JobContext, JobSpec
 from zeropoint_agent.nodes.hw import _ops
 from zeropoint_agent.nodes.hw.format import FormatResult
 
@@ -62,24 +61,6 @@ class Mount(INode[FormatResult, MountResult]):
             )
         return NodeResult.success(result)
 
-    def resolve_promise(self, input, mode, context):
-        if mode != ResolveMode.LIVE:
-            return super().resolve_promise(input, mode, context)
-        return context.jobs.submit(
-            context,
-            JobSpec(
-                kind="node.mount",
-                arguments={
-                    "config": {
-                        "mountpoint": self.mountpoint,
-                        "options": self.options,
-                    },
-                    "input": asdict(input),
-                },
-                resources=[f"mount:{self.mountpoint}"],
-            ),
-        )
-
     def verify(self, mode: ResolveMode) -> NodeResult[MountResult]:
         if mode == ResolveMode.MOCK:
             return NodeResult()
@@ -102,50 +83,3 @@ class Mount(INode[FormatResult, MountResult]):
                 )
         _ops.remove_fstab(self.mountpoint)
         return NodeResult.success()
-
-    def remove_promise(self, input, mode, context):
-        if mode != ResolveMode.LIVE:
-            return super().remove_promise(input, mode, context)
-        return context.jobs.submit(
-            context,
-            JobSpec(
-                kind="node.mount.remove",
-                arguments={
-                    "mountpoint": self.mountpoint,
-                },
-                resources=[f"mount:{self.mountpoint}"],
-            ),
-        )
-
-
-def execute_mount_job(
-    context: JobContext,
-    arguments: Dict[str, object],
-) -> NodeResult[MountResult]:
-    context.progress(0.1, {"phase": "probe"})
-    context.cancellation.raise_if_requested()
-    node = Mount(**dict(arguments["config"]))
-    result = node.resolve(
-        FormatResult(**dict(arguments["input"])),
-        ResolveMode.LIVE,
-    )
-    context.progress(1.0, {"phase": "complete"})
-    return result
-
-
-def execute_mount_remove_job(
-    context: JobContext,
-    arguments: Dict[str, object],
-) -> NodeResult[MountResult]:
-    mountpoint = str(arguments["mountpoint"])
-    context.progress(0.2, {"phase": "unmount"})
-    if _ops.is_mounted(mountpoint):
-        operation = _ops.umount(mountpoint)
-        if not operation.ok:
-            return NodeResult.failed(
-                f"umount failed (exit {operation.returncode}): "
-                f"{operation.stderr}"
-            )
-    _ops.remove_fstab(mountpoint)
-    context.progress(1.0, {"phase": "complete"})
-    return NodeResult.success()

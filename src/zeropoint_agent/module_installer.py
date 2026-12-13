@@ -13,7 +13,7 @@ Layout produced under `modules/<module_id>`:
     ├── <each terraform output>                  OutputVar      reads parent.outputs[<name>]
     └── terraform                                Terraform
 
-Two DirectoryVars carry the agent's two filesystem promises about a module:
+Two DirectoryVars carry the agent's two filesystem guarantees about a module:
 
   - `zp_module_dir` — where the agent runs terraform (cloned source +
     .terraform/ + state). The user MAY edit this; on edit the directory
@@ -327,6 +327,7 @@ def build_module_child_plan(
             node_id,
             Var(name=var.name, value=value),
             parents=[namespace_id],
+            perms="rw-",
             tags=["input"],
         ))
         var_parent_ids.append(node_id)
@@ -342,6 +343,7 @@ def build_module_child_plan(
         terraform_id,
         Terraform(source=source),
         parents=[namespace_id, *var_parent_ids],
+        perms="r--",
         tags=["terraform"],
     ))
 
@@ -397,8 +399,15 @@ def add_module(
             f"parent namespace {parent_namespace!r} not found in graph")
 
     namespace_id = f"{parent_namespace}/{module_id}"
-    dag.add(namespace_id, Namespace(name=module_id),
-            parents=[parent_namespace], perms="rwd")
+    dag.add(
+        namespace_id,
+        Namespace(
+            name=module_id,
+            description=f"Resources and configuration for the {module_id} module.",
+        ),
+        parents=[parent_namespace],
+        perms="rwd",
+    )
 
     global_by_name: Dict[str, str] = {}
     for nid, entry in dag.nodes.items():

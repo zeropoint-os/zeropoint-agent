@@ -2,18 +2,53 @@
     "version": "2.0.0",
     "tasks": [
         {
-            "label": "ensure-defaults-live",
-            "type": "shell",
-            "command": "ZEROPOINT_ROOT_PATH=${workspaceFolder} ZEROPOINT_MODE=live ZP_MODULE_STORAGE=${workspaceFolder}/data/modules bash ${workspaceFolder}/scripts/ensure-defaults.sh",
+            "label": "build-webui",
+            "type": "npm",
+            "script": "build:webui",
+            "path": "webui",
+            "dependsOrder": "sequence",
+            "dependsOn": [
+                "generate-api-artifacts"
+            ],
+            "group": "build",
             "problemMatcher": [],
-            "detail": "Seed an empty SQLite graph through the live CLI/API path"
+            "detail": "Build the embedded graph WebUI"
         },
         {
-            "label": "ensure-defaults-mock",
+            "label": "generate-api-artifacts",
             "type": "shell",
-            "command": "ZEROPOINT_ROOT_PATH=${workspaceFolder} ZEROPOINT_MODE=mock ZP_MODULE_STORAGE=${workspaceFolder}/data/modules bash ${workspaceFolder}/scripts/ensure-defaults.sh",
+            "command": "python ${workspaceFolder}/scripts/generate-api-artifacts.py",
             "problemMatcher": [],
-            "detail": "Seed an empty SQLite graph through the mock CLI/API path"
+            "detail": "Generate OpenAPI JSON/YAML and the TypeScript API client"
+        },
+        {
+            "label": "seed-defaults-if-missing",
+            "type": "shell",
+            "command": "test -f ${workspaceFolder}/data/state.db || ZEROPOINT_ROOT_PATH=${workspaceFolder} ZP_MODULE_STORAGE=${workspaceFolder}/data/modules python ${workspaceFolder}/scripts/defaults.py",
+            "problemMatcher": [],
+            "detail": "Seed the canonical graph only when SQLite state does not exist"
+        },
+        {
+            "label": "prepare-agent-live",
+            "dependsOrder": "sequence",
+            "dependsOn": [
+                "seed-defaults-if-missing"
+            ],
+            "problemMatcher": []
+        },
+        {
+            "label": "wait-for-agent",
+            "type": "shell",
+            "command": "for _ in $(seq 1 120); do if curl -fsS --max-time 1 \"http://127.0.0.1:2370/api/health\" >/dev/null; then exit 0; fi; sleep 0.25; done; echo \"Agent did not become healthy on port 2370\" >&2; exit 1",
+            "problemMatcher": [],
+            "detail": "Wait for the Agent on the host-selected port before opening the WebUI"
+        },
+        {
+            "label": "wait-for-webui",
+            "type": "shell",
+            "command": "for _ in $(seq 1 120); do if curl -fsS --max-time 1 \"http://127.0.0.1:2370/api/health\" >/dev/null && curl -fsS --max-time 1 \"http://127.0.0.1:3030/\" >/dev/null; then exit 0; fi; sleep 0.25; done; echo \"Agent/WebUI did not become healthy on ports 2370/3030\" >&2; exit 1",
+            "problemMatcher": [],
+            "detail": "Wait for the Agent and separate WebUI server before launching Chrome"
         },
         {
             "label": "Reset zeropoint",
@@ -30,24 +65,17 @@
             }
         },
         {
-            "label": "Reseed defaults",
+            "label": "Seed defaults",
             "type": "shell",
-            "command": "bash ${workspaceFolder}/scripts/defaults.sh",
-            "detail": "Idempotently add the canonical graph without wiping state. In live mode this may reconcile Docker, Envoy and Terraform resources.",
-            "problemMatcher": []
-        },
-        {
-            "label": "Resolve graph (mock)",
-            "type": "shell",
-            "command": "ZEROPOINT_MODE=mock ZEROPOINT_AGENT_LOCAL=1 zeropoint-agent dag resolve --mode mock",
-            "detail": "Run a complete Promise-based GraphRun without external side effects",
+            "command": "python ${workspaceFolder}/scripts/defaults.py",
+            "detail": "Delete SQLite state and populate the canonical initial graph without resolving it.",
             "problemMatcher": []
         },
         {
             "label": "Check agent API",
             "type": "shell",
-            "command": "curl -fsS http://127.0.0.1:2370/api/health | python -m json.tool",
-            "detail": "Read the running agent health endpoint",
+            "command": "curl -fsS \"http://127.0.0.1:2370/api/health\" | python -m json.tool",
+            "detail": "Read the running Agent health endpoint on the host-selected port",
             "problemMatcher": []
         },
         {

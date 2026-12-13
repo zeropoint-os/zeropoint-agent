@@ -6,8 +6,6 @@ from dataclasses import dataclass
 from typing import Any, ClassVar, Optional
 
 from zeropoint_agent.inode import INode, NodeResult, ResolveMode, readonly
-from zeropoint_agent.jobs import JobSpec
-from zeropoint_agent.promise import Promise
 from zeropoint_agent.nodes.system.envoy import SystemEnvoyResult
 from zeropoint_agent.nodes.user.exposure import Exposure, canonical_local_hostname
 from zeropoint_agent.nodes.user.service import Service
@@ -151,43 +149,6 @@ class SystemTailscale(INode[Any, SystemTailscaleResult]):
         if result.state in {"error", "blocked", "unavailable"}:
             return NodeResult.failed(result.error or "Tailscale runtime unavailable", result)
         return NodeResult.success(result)
-
-    def resolve_promise(self, input: Any, mode: ResolveMode, context):
-        if mode != ResolveMode.LIVE:
-            return super().resolve_promise(input, mode, context)
-        machine_name = str(getattr(self.dag, "machine_name", ""))
-        envoy = self._envoy_output(input)
-        if envoy is None:
-            return Promise.resolved(NodeResult.failed(
-                "system/tailscale requires resolved system/envoy"
-            ))
-        envoy_contract = self._envoy_contract(envoy)
-        result = self._result(manager.ensure_runtime(
-            machine_name,
-            envoy_contract,
-            self.image,
-        ))
-        if result.state in {"error", "blocked", "unavailable"}:
-            return Promise.resolved(NodeResult.failed(
-                result.error or "Tailscale runtime unavailable",
-                result,
-            ))
-        if result.authenticated:
-            return Promise.resolved(NodeResult.success(result))
-        return context.jobs.submit(
-            context,
-            JobSpec(
-                kind="tailscale.enroll",
-                arguments={
-                    "machine_name": machine_name,
-                    "image": self.image,
-                    "envoy": envoy_contract,
-                    "allowed_users": normalize_user_logins(self.allowed_users or []),
-                },
-                resources=["tailscale:enrollment"],
-                max_attempts=ENROLLMENT_MAX_ATTEMPTS,
-            ),
-        )
 
     def verify(self, mode: ResolveMode) -> NodeResult[SystemTailscaleResult]:
         if mode == ResolveMode.MOCK:

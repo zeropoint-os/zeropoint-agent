@@ -27,14 +27,7 @@ from pathlib import Path
 from typing import Any, ClassVar, Dict, Optional
 
 from zeropoint_agent.inode import INode, NodeResult, ResolveMode, readonly
-from zeropoint_agent.jobs import JobCancelled, JobContext, JobSpec
-from zeropoint_agent.promise import Promise
-from zeropoint_agent.promise_controls import (
-    TerraformCancellation,
-    TerraformProgress,
-    UnsupportedCheckpoint,
-    UnsupportedPause,
-)
+from zeropoint_agent.json_types import JsonValue
 from zeropoint_agent.nodes.config.var import VarResult
 from zeropoint_agent.nodes.config.namespace import NamespaceResult
 from zeropoint_agent.terraform import TerraformError, TerraformExecutor
@@ -51,8 +44,8 @@ _TERRAFORM_RUNTIME_ENTRIES = {".terraform", ".terraform.lock.hcl"}
 class ContainerInfo:
     """A container produced by the module's terraform."""
     name: str
-    ports: Dict[str, Any] = field(default_factory=dict)
-    mounts: Dict[str, Any] = field(default_factory=dict)
+    ports: Dict[str, JsonValue] = field(default_factory=dict)
+    mounts: Dict[str, JsonValue] = field(default_factory=dict)
     ip: Optional[str] = None
     state: Optional[str] = None
 
@@ -69,16 +62,7 @@ class TerraformResult:
     containers: Dict[str, ContainerInfo] = field(default_factory=dict)
     # Raw terraform outputs as {name: value}. Complex values (dicts, lists)
     # are preserved as-is. Vars with from_output=<name> read this dict.
-    outputs: Dict[str, Any] = field(default_factory=dict)
-
-
-TerraformPromise = Promise[
-    NodeResult[TerraformResult],
-    TerraformCancellation,
-    UnsupportedPause,
-    TerraformProgress,
-    UnsupportedCheckpoint,
-]
+    outputs: Dict[str, JsonValue] = field(default_factory=dict)
 
 
 # ---------------------------------------------------------------------------
@@ -432,30 +416,6 @@ class Terraform(INode[Any, TerraformResult]):
             logger.exception("Terraform resolve failed")
             return NodeResult.failed(str(e))
 
-    def resolve_promise(
-        self,
-        input: Any,
-        mode: ResolveMode,
-        context,
-    ) -> TerraformPromise:
-        if mode != ResolveMode.LIVE:
-            return super().resolve_promise(input, mode, context)
-        tfvars = _flatten_inputs(input)
-        module_dir = str(self._module_dir(tfvars))
-        return context.jobs.submit(
-            context,
-            JobSpec(
-                kind="node.terraform",
-                arguments={
-                    "source": self.source,
-                    "tfvars": tfvars,
-                    "recover_existing": context.pattern == "startup-runtime",
-                },
-                resources=[f"terraform:{module_dir}"],
-                max_attempts=1,
-            ),
-        )
-
     def verify(self, mode: ResolveMode) -> NodeResult[TerraformResult]:
         if mode == ResolveMode.MOCK:
             # Defer to resolve() so the mock output (including main_ports
@@ -468,21 +428,6 @@ class Terraform(INode[Any, TerraformResult]):
         # converged.
         return NodeResult.pending_reboot(TerraformResult(source=self.source))
 
-    def remove_promise(self, input: Any, mode: ResolveMode, context):
-        if mode != ResolveMode.LIVE:
-            return super().remove_promise(input, mode, context)
-        tfvars = _flatten_inputs(input)
-        module_dir = str(self._module_dir(tfvars))
-        return context.jobs.submit(
-            context,
-            JobSpec(
-                kind="node.terraform.destroy",
-                arguments={"source": self.source, "tfvars": tfvars},
-                resources=[f"terraform:{module_dir}"],
-                max_attempts=1,
-            ),
-        )
-
     def remove(self, mode: ResolveMode) -> NodeResult[TerraformResult]:
         if mode == ResolveMode.MOCK:
             return NodeResult.success()
@@ -491,141 +436,37 @@ class Terraform(INode[Any, TerraformResult]):
         # after destroy. (TODO: thread input into remove() too.)
         return NodeResult.success()
 
-
-def execute_terraform_job(
-    context: JobContext,
-    arguments: Dict[str, Any],
-) -> NodeResult[TerraformResult]:
-    """Apply one pinned module while honoring Job cancellation and progress."""
-    node = Terraform(source=str(arguments["source"]))
-    tfvars = {str(key): str(value) for key, value in arguments["tfvars"].items()}
-    try:
-        module_dir = node._module_dir(tfvars)
-        network_name = node._required(tfvars, "zp_network_name")
-        url, sha = _parse_git_source(node.source)
-
-        context.progress(0.05, {"phase": "prepare"})
-        context.cancellation.raise_if_requested()
-        source_matches = _module_source_matches(module_dir, url, sha)
-        if (
-            arguments.get("recover_existing")
-            and module_dir.exists()
-            and source_matches
-        ):
-            container = f"{node._required(tfvars, 'zp_module_id')}-main"
-            inspect = _docker_inspect(container)
-            if inspect:
-                status = str((inspect.get("State") or {}).get("Status") or "")
-                if status != "running":
-                    context.progress(0.1, {"phase": "start-existing"})
-                    started = subprocess.run(
-                        ["docker", "start", container],
-                        capture_output=True,
-                        text=True,
-                        timeout=120,
-                    )
-                    if started.returncode == 0:
-                        inspect = _docker_inspect(container)
-                        status = str(
-                            (inspect.get("State") or {}).get("Status") or ""
-                        )
-                if status == "running":
-                    context.cancellation.raise_if_requested()
-                    outputs = TerraformExecutor(module_dir).output()
-                    if (
-                        "main" in outputs
-                        and any(key.endswith("_ports") for key in outputs)
-                    ):
-                        context.progress(1.0, {"phase": "recovered"})
-                        return NodeResult.success(
-                            node._build_result(tfvars, outputs)
-                        )
-        if _ensure_module_source(url, sha, module_dir):
-            logger.info(
-                "prepared module source %s @ %s in %s",
-                url,
-                sha,
-                module_dir,
-            )
-        context.cancellation.raise_if_requested()
-        _ensure_network(network_name)
-
-        terraform = TerraformExecutor(
-            module_dir,
-            cancellation=context.cancellation,
-        )
-        context.progress(0.2, {"phase": "init"})
-        terraform.init()
-        context.progress(0.4, {"phase": "apply"})
-        terraform.apply(tfvars)
-        context.progress(0.9, {"phase": "outputs"})
-        outputs = terraform.output()
-
-        if "main" not in outputs:
+    def remove_with_input(
+        self,
+        input: Any,
+        mode: ResolveMode,
+    ) -> NodeResult[TerraformResult]:
+        if mode == ResolveMode.MOCK:
+            return NodeResult.success()
+        tfvars = _flatten_inputs(input)
+        try:
+            module_dir = self._module_dir(tfvars)
+            network_name = self._required(tfvars, "zp_network_name")
+            if module_dir.exists():
+                terraform = TerraformExecutor(module_dir)
+                terraform.init()
+                terraform.destroy(tfvars)
+            _remove_network(network_name)
+            if module_dir.exists():
+                shutil.rmtree(module_dir)
+            return NodeResult.success(TerraformResult(
+                source=self.source,
+                module_id=tfvars.get("zp_module_id", ""),
+                module_dir=str(module_dir),
+                network_name=network_name,
+                variables=tfvars,
+            ))
+        except (TerraformError, ValueError) as error:
+            return NodeResult.failed(str(error))
+        except subprocess.CalledProcessError as error:
             return NodeResult.failed(
-                "module is missing required terraform output 'main'"
+                f"command failed: {error}\nstderr: {error.stderr}"
             )
-        if not any(key.endswith("_ports") for key in outputs):
-            return NodeResult.failed(
-                "module must declare at least one '<container>_ports' output"
-            )
-        context.progress(1.0, {"phase": "complete"})
-        return NodeResult.success(node._build_result(tfvars, outputs))
-    except JobCancelled:
-        raise
-    except (TerraformError, ValueError) as error:
-        return NodeResult.failed(str(error))
-    except subprocess.CalledProcessError as error:
-        return NodeResult.failed(
-            f"command failed: {error}\nstderr: {error.stderr}"
-        )
-    except Exception as error:
-        logger.exception("Terraform job failed")
-        return NodeResult.failed(str(error))
-
-
-def execute_terraform_destroy_job(
-    context: JobContext,
-    arguments: Dict[str, Any],
-) -> NodeResult[TerraformResult]:
-    """Destroy a module and verify Terraform completed before graph deletion."""
-    node = Terraform(source=str(arguments["source"]))
-    tfvars = {str(key): str(value) for key, value in arguments["tfvars"].items()}
-    try:
-        module_dir = node._module_dir(tfvars)
-        network_name = node._required(tfvars, "zp_network_name")
-        context.progress(0.05, {"phase": "prepare-destroy"})
-        context.cancellation.raise_if_requested()
-        if module_dir.exists():
-            terraform = TerraformExecutor(
-                module_dir,
-                cancellation=context.cancellation,
-            )
-            context.progress(0.2, {"phase": "init"})
-            terraform.init()
-            context.progress(0.4, {"phase": "destroy"})
-            terraform.destroy(tfvars)
-        context.cancellation.raise_if_requested()
-        context.progress(0.9, {"phase": "cleanup"})
-        _remove_network(network_name)
-        if module_dir.exists():
-            shutil.rmtree(module_dir)
-        context.progress(1.0, {"phase": "complete"})
-        return NodeResult.success(TerraformResult(
-            source=node.source,
-            module_id=tfvars.get("zp_module_id", ""),
-            module_dir=str(module_dir),
-            network_name=network_name,
-            variables=tfvars,
-        ))
-    except JobCancelled:
-        raise
-    except (TerraformError, ValueError) as error:
-        return NodeResult.failed(str(error))
-    except subprocess.CalledProcessError as error:
-        return NodeResult.failed(
-            f"command failed: {error}\nstderr: {error.stderr}"
-        )
-    except Exception as error:
-        logger.exception("Terraform destroy job failed")
-        return NodeResult.failed(str(error))
+        except Exception as error:
+            logger.exception("Terraform destroy failed")
+            return NodeResult.failed(str(error))

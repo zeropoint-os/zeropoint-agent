@@ -7,7 +7,13 @@ from urllib.parse import unquote
 
 from fastapi import APIRouter, Request, HTTPException
 
+from zeropoint_agent.handlers import NODE_REGISTRY
+from zeropoint_agent.handlers.graph_models import (
+    NodeUpdateRequest,
+    UpdateNodeResponse,
+)
 from zeropoint_agent.inode import NodeStatus, ResolveMode
+from zeropoint_agent.interaction import DeleteNodesResponse
 from zeropoint_agent.graph_transaction import graph_transaction
 from zeropoint_agent.query import query_dag, _get_all_descendants, delete_closure
 
@@ -59,8 +65,60 @@ def _resolve_mode(request: Request) -> ResolveMode:
     }.get(state.default_mode, ResolveMode.LIVE)
 
 
-@router.put("/{node_id:path}")
-async def update_node(node_id: str, body: Dict[str, Any], request: Request):
+def _is_var_node(node: Any) -> bool:
+    from zeropoint_agent.nodes.config.directory import DirectoryVar
+    from zeropoint_agent.nodes.config.namespaced import NamespacedVar
+    from zeropoint_agent.nodes.config.output import OutputVar
+    from zeropoint_agent.nodes.config.var import Var
+
+    return isinstance(node, (Var, NamespacedVar, OutputVar, DirectoryVar))
+
+
+def _composition_parents_for_update(
+    dag,
+    node_id: str,
+    value: Any,
+    base_parents: list[str],
+) -> list[str]:
+    from zeropoint_agent.value_composition import composition_references
+
+    references = composition_references(value)
+    descendants = set(_get_all_descendants(dag, node_id))
+    for reference in references:
+        if reference == node_id or reference in descendants:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Var reference would create a cycle: {reference}",
+            )
+        try:
+            target = dag.get(reference)
+        except KeyError as error:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Var reference not found: {reference}",
+            ) from error
+        if not _is_var_node(target.node):
+            raise HTTPException(
+                status_code=400,
+                detail=f"composition reference is not a Var: {reference}",
+            )
+
+    parents = [
+        parent_id for parent_id in base_parents
+        if not _is_var_node(dag.get(parent_id).node)
+    ]
+    for reference in references:
+        if reference not in parents:
+            parents.append(reference)
+    return parents
+
+
+@router.put("/nodes/{node_id:path}", response_model=UpdateNodeResponse)
+async def update_node(
+    node_id: str,
+    body: NodeUpdateRequest,
+    request: Request,
+):
     """Update a node's desired state and/or permissions.
 
     Body shape: `{config?: {...}, perms?: "rwd"}` — both optional but
@@ -80,26 +138,50 @@ async def update_node(node_id: str, body: Dict[str, Any], request: Request):
          DAG reloads from the committed state.
     """
     from zeropoint_agent.dag import _valid_perms
+    body = body.root
     node_id = unquote(node_id)
     dag = request.app.state.dag
     try:
         entry = dag.get(node_id)
     except KeyError:
         raise HTTPException(status_code=404, detail=f"Node not found: {node_id}")
-
-    _require_bit(dag, node_id, "w", "writable")
-    if dag._store and dag._store.is_removal_pending(node_id):
+    expected_type = next(
+        short_name
+        for short_name, node_class in NODE_REGISTRY.items()
+        if type(entry.node) is node_class
+    )
+    if body.type != expected_type:
         raise HTTPException(
             status_code=409,
-            detail=f"node {node_id!r} is pending removal",
+            detail=(
+                f"node {node_id!r} has type {expected_type!r}, "
+                f"not {body.type!r}"
+            ),
         )
 
-    config = body.get("config")
-    perms = body.get("perms")
-    if config is None and perms is None:
+    _require_bit(dag, node_id, "w", "writable")
+
+    default_property_supplied = "default_property" in body.model_fields_set
+    config = (
+        body.config.model_dump(exclude_unset=True)
+        if hasattr(body.config, "model_dump")
+        else body.config
+    )
+    perms = body.perms
+    parents = body.parents
+    default_property = body.default_property
+    if (
+        config is None
+        and perms is None
+        and parents is None
+        and not default_property_supplied
+    ):
         raise HTTPException(
             status_code=400,
-            detail="PUT body must include at least one of: config, perms",
+            detail=(
+                "PUT body must include at least one of: "
+                "config, perms, parents, default_property"
+            ),
         )
 
     # ---- validation -----------------------------------------------------
@@ -128,6 +210,64 @@ async def update_node(node_id: str, body: Dict[str, Any], request: Request):
                 detail=f"perms must be a 3-char string from r/w/d/-/*; "
                        f"got {perms!r}",
             )
+
+    if (
+        config is not None
+        and "value" in config
+        and _is_var_node(entry.node)
+    ):
+        from zeropoint_agent.value_composition import is_composition
+
+        if is_composition(config["value"]):
+            parents = _composition_parents_for_update(
+                dag,
+                node_id,
+                config["value"],
+                list(parents) if parents is not None else list(entry.parents),
+            )
+        elif config["value"] is not None and parents is None:
+            parents = [
+                parent_id for parent_id in entry.parents
+                if not _is_var_node(dag.get(parent_id).node)
+            ]
+
+    if parents is not None:
+        if node_id in parents:
+            raise HTTPException(
+                status_code=400,
+                detail="a node cannot be its own parent",
+            )
+        descendants = set(_get_all_descendants(dag, node_id))
+        for parent_id in parents:
+            if parent_id not in dag.nodes:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Parent node not found: {parent_id}",
+                )
+            if parent_id in descendants:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"parent {parent_id!r} would create a cycle",
+                )
+            parent_output = dag.get(parent_id).output_type
+            input_type = entry.input_type
+            if input_type in (type(None), object):
+                continue
+            try:
+                from typing import Any as TypingAny
+                if input_type is TypingAny:
+                    continue
+                if not issubclass(parent_output, input_type):
+                    raise HTTPException(
+                        status_code=400,
+                        detail=(
+                            f"Type mismatch: {parent_id}.O "
+                            f"({parent_output.__name__}) does not match "
+                            f"{node_id}.I ({input_type.__name__})"
+                        ),
+                    )
+            except TypeError:
+                pass
 
     # ---- transactional apply -------------------------------------------
     invalidated = 0
@@ -166,6 +306,35 @@ async def update_node(node_id: str, body: Dict[str, Any], request: Request):
                 entry.perms = perms
                 if dag._store:
                     dag._store.set_perms(node_id, perms)
+
+            if parents is not None and parents != entry.parents:
+                old_parents = list(entry.parents)
+                entry.parents = list(parents)
+                entry.path = dag._compute_path(entry.node, entry.parents)
+                entry.status = NodeStatus.PENDING
+                entry.output = None
+                entry.error = None
+                if dag._store:
+                    for parent_id in old_parents:
+                        if parent_id not in parents:
+                            dag._store.remove_edge(parent_id, node_id)
+                    for parent_id in parents:
+                        if parent_id not in old_parents:
+                            dag._store.add_edge(parent_id, node_id)
+                    dag._store.update_status(node_id, "pending")
+                    dag._store.invalidate_descendants(node_id)
+                invalidated = max(
+                    invalidated,
+                    len(_get_all_descendants(dag, node_id)),
+                )
+
+            if default_property_supplied:
+                entry.default_property = default_property
+                if dag._store:
+                    dag._store.set_default_property(
+                        node_id,
+                        default_property,
+                    )
     except HTTPException:
         raise
     except Exception as e:
@@ -179,9 +348,13 @@ async def update_node(node_id: str, body: Dict[str, Any], request: Request):
     }
 
 
-@router.delete("/{pattern:path}")
-async def delete_nodes(pattern: str, request: Request):
-    """Remove nodes matching the glob pattern, plus what they contain.
+@router.delete(
+    "/nodes/{node_id:path}",
+    response_model=DeleteNodesResponse,
+    response_model_exclude_none=True,
+)
+async def delete_nodes(node_id: str, request: Request):
+    """Delete desired graph nodes; the next Resolve performs live teardown.
 
     Node ids are namespace paths, so deleting `modules/echo` takes the
     whole `modules/echo/**` subtree — the directory model. Anything left
@@ -195,10 +368,10 @@ async def delete_nodes(pattern: str, request: Request):
     would make modules permanently undeletable, since their system vars
     are deliberately read-only (`zp_module_id` is `r--`).
 
-    Removes in reverse topo order (children first), calling remove() on
-    each node.
+    Desired graph mutation is atomic. Applied resources remain represented by
+    the applied snapshot until the next Resolve compiles remove commands.
     """
-    pattern = unquote(pattern)
+    pattern = unquote(node_id)
     dag = request.app.state.dag
     matched_ids = query_dag(dag, pattern)
 
@@ -227,16 +400,14 @@ async def delete_nodes(pattern: str, request: Request):
     cascaded = delete_closure(dag, set(matched_ids))
     doomed = matched_ids + cascaded
 
-    mode = _resolve_mode(request)
     targets = list(dict.fromkeys(doomed))
-    run_promise = request.app.state.graph_runner.start_remove(
-        targets,
-        mode,
-        pattern=pattern,
-    )
-    from zeropoint_agent.handlers.resolve import _run_response
-
-    response = _run_response(request, run_promise.id)
-    response["targets"] = targets
-    response["cascaded"] = cascaded
-    return response
+    target_set = set(targets)
+    with graph_transaction(dag):
+        for node_id in reversed(dag._order.copy()):
+            if node_id in target_set:
+                dag.remove(node_id)
+    return {
+        "ok": True,
+        "deleted": targets,
+        "cascaded": cascaded,
+    }

@@ -11,41 +11,39 @@
 	"initializeCommand": "bash .devcontainer/init.sh",
 	"features": {
 		"ghcr.io/devcontainers/features/docker-in-docker:2": {},
+		"ghcr.io/devcontainers/features/node:1": {
+			"version": "22"
+		},
 		"ghcr.io/nils-geistmann/devcontainers-features/create-remote-user:0": {
-			"passwordLessSudo": true
+			"passwordLessSudo": true,
+			"additionalGroups": "docker"
 		}
 	},
 	"customizations": {
 		"vscode": {
 			"settings": {
-				"terminal.integrated.defaultProfile.linux": "bash"
+				"terminal.integrated.defaultProfile.linux": "bash",
+				"remote.autoForwardPorts": false
 			},
 			"extensions": [
 				"ms-python.python",
 				"ms-python.debugpy",
-				"qwtel.sqlite-viewer"
+				"qwtel.sqlite-viewer",
+				"augustocdias.tasks-shell-input"
 			]
 		}
 	},
-	"postCreateCommand": "pip install -e .",
+	"otherPortsAttributes": {
+		"onAutoForward": "ignore"
+	},
+	"postCreateCommand": "pip install -e '.[api-generation]' && cd webui && npm ci --no-audit --no-fund && npm run generate:api && npx playwright install --with-deps chromium",
 	"postStartCommand": "bash .devcontainer/postStartCommand.sh",
 	"containerEnv": {
 		"ZP_MODULE_STORAGE": "${containerWorkspaceFolder}/modules",
-		"ZEROPOINT_MODE": "live"
-	},
-	"forwardPorts": [80, 443, 2370],
-	"portsAttributes": {
-		"80": {
-			"label": "Envoy HTTP",
-			"onAutoForward": "notify"
-		},
-		"443": {
-			"label": "Envoy HTTPS",
-			"onAutoForward": "notify"
-		},
-		"2370": {
-			"label": "ZeroPoint Agent API",
-			"onAutoForward": "notify"
-		}
+		"ZEROPOINT_MODE": "live",
+		"ZEROPOINT_AGENT_PORT": "2370",
+		"ZEROPOINT_WEBUI_PORT": "3030",
+		"ZEROPOINT_WEBUI_TEST_PORT": "2371",
+		"ZEROPOINT_TEST_XDS_PORT": "2372"
 	}
 }

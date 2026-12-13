@@ -18,11 +18,7 @@ from zeropoint_agent.nodes.config.namespace import (  # noqa: E402
     Namespace,
     NamespaceResult,
 )
-from zeropoint_agent.sqlite_store import (  # noqa: E402
-    SCHEMA_VERSION,
-    SQLiteGraphStore,
-    _MIGRATION_1,
-)
+from zeropoint_agent.sqlite_store import SQLiteGraphStore  # noqa: E402
 
 
 class SQLiteGraphStoreTests(unittest.TestCase):
@@ -45,32 +41,6 @@ class SQLiteGraphStoreTests(unittest.TestCase):
             **kwargs,
         )
 
-    def test_schema_includes_future_execution_ledger(self):
-        self.assertEqual(self.store.schema_version, SCHEMA_VERSION)
-        with sqlite3.connect(self.db_path) as connection:
-            tables = {
-                row[0]
-                for row in connection.execute(
-                    "SELECT name FROM sqlite_master WHERE type = 'table'"
-                )
-            }
-        self.assertTrue({
-            "nodes",
-            "edges",
-            "agent_metadata",
-            "graph_metadata",
-            "node_state",
-            "graph_runs",
-            "graph_run_nodes",
-            "graph_run_edges",
-            "promises",
-            "jobs",
-            "job_attempts",
-            "resource_locks",
-            "events",
-            "outbox",
-            "schema_migrations",
-        }.issubset(tables))
 
     def test_round_trip_nodes_edges_and_empty_output(self):
         self.store.add_node(self.node("root", perms="rwd", tags=["system"]))
@@ -90,18 +60,10 @@ class SQLiteGraphStoreTests(unittest.TestCase):
         self.assertEqual(child.status, "success")
 
         self.store.update_status("grandchild", "success", output={"value": 1})
-        child_revision = self.store.get_desired_revision("child")
-        grandchild_revision = self.store.get_desired_revision("grandchild")
         self.assertEqual(self.store.invalidate_descendants("root"), 2)
         self.assertEqual(self.store.get_node("child").status, "pending")
         self.assertIsNone(self.store.get_node("grandchild").output)
-        self.assertEqual(
-            self.store.get_desired_revision("child"), child_revision + 1
-        )
-        self.assertEqual(
-            self.store.get_desired_revision("grandchild"),
-            grandchild_revision + 1,
-        )
+
 
     def test_store_has_single_process_owner(self):
         with self.assertRaisesRegex(RuntimeError, "already owned"):
@@ -115,21 +77,6 @@ class SQLiteGraphStoreTests(unittest.TestCase):
         self.store.add_edge("p3", "child")
         self.assertEqual(self.store.get_parents("child"), ["p2", "p1", "p3"])
 
-    def test_desired_revision_changes_with_intent(self):
-        self.store.add_node(self.node("root"))
-        self.store.add_node(self.node("child"))
-        initial = self.store.get_desired_revision("child")
-        graph_revision = self.store.get_graph_revision()
-
-        self.store.set_config("child", {"name": "updated"})
-        self.store.set_perms("child", "rw-")
-        self.store.set_tags("child", ["input"])
-        self.store.add_edge("root", "child")
-        self.assertEqual(
-            self.store.get_desired_revision("child"),
-            initial + 4,
-        )
-        self.assertEqual(self.store.get_graph_revision(), graph_revision + 4)
 
     def test_store_transaction_rolls_back_every_statement(self):
         with self.assertRaisesRegex(RuntimeError, "abort"):
@@ -169,48 +116,6 @@ class SQLiteGraphStoreTests(unittest.TestCase):
         self.assertNotIn("root/child", dag.nodes)
         self.assertFalse(self.store.has_node("root/child"))
 
-    def test_schema_one_upgrades_to_current(self):
-        old_path = Path(self.tempdir.name) / "schema-one.db"
-        with sqlite3.connect(old_path) as connection:
-            connection.executescript(_MIGRATION_1)
-            connection.execute("""
-                CREATE TABLE schema_migrations (
-                    version INTEGER PRIMARY KEY,
-                    name TEXT NOT NULL,
-                    applied_at TEXT NOT NULL DEFAULT (
-                        strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-                    )
-                ) STRICT
-            """)
-            connection.execute(
-                "INSERT INTO schema_migrations(version, name) VALUES (1, 'initial')"
-            )
-            connection.execute("PRAGMA user_version=1")
-
-        upgraded = SQLiteGraphStore(str(old_path))
-        try:
-            self.assertEqual(upgraded.schema_version, SCHEMA_VERSION)
-            with sqlite3.connect(old_path) as connection:
-                promise_columns = {
-                    row[1] for row in connection.execute("PRAGMA table_info(promises)")
-                }
-                run_columns = {
-                    row[1] for row in connection.execute("PRAGMA table_info(graph_runs)")
-                }
-            self.assertIn("input_fingerprint", promise_columns)
-            self.assertIn("producer", promise_columns)
-            self.assertIn("cancel_requested_at", run_columns)
-            self.assertIn("operation", run_columns)
-            with sqlite3.connect(old_path) as connection:
-                agent_table = connection.execute(
-                    """
-                    SELECT COUNT(*) FROM sqlite_master
-                    WHERE type = 'table' AND name = 'agent_metadata'
-                    """
-                ).fetchone()[0]
-            self.assertEqual(agent_table, 1)
-        finally:
-            upgraded.close()
 
     def test_dag_rehydrates_typed_outputs(self):
         self.store.add_node(StoredNode(
