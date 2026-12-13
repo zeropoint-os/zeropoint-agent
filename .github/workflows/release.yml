@@ -22,6 +22,13 @@ jobs:
           python-version: "3.11"
           cache: pip
 
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: webui/package-lock.json
+
       - name: Install build and runtime dependencies
         run: |
           python -m pip install --upgrade pip
@@ -50,8 +57,26 @@ jobs:
           python -m compileall -q src/zeropoint_agent
           git diff --check
 
+      - name: Build WebUI
+        working-directory: webui
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+
       - name: Build distributions
-        run: python -m build
+        run: |
+          python scripts/stage-webui.py
+          python -m build
+
+      - name: Verify distributions
+        run: |
+          version="${RELEASE_TAG#v}"
+          python scripts/verify-release.py artifacts dist "$version"
+          python -m venv "$RUNNER_TEMP/wheel-smoke"
+          "$RUNNER_TEMP/wheel-smoke/bin/pip" install --quiet dist/*.whl
+          "$RUNNER_TEMP/wheel-smoke/bin/python" scripts/verify-release.py smoke "$version"
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
 
       - name: Generate OpenAPI documents
         run: |
