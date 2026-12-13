@@ -37,11 +37,25 @@ from zeropoint_agent.nodes.hw.inventory import (
 )
 from zeropoint_agent.resolve_engine import ResolveAlreadyActive, ResolveEngine
 from zeropoint_agent.sqlite_store import SQLiteGraphStore
-from zeropoint_agent.identity import load_or_create_identity
+from zeropoint_agent.identity import agent_version, load_or_create_identity
 from zeropoint_agent.inode import ResolveMode
 from zeropoint_agent.handlers import health, dag, query, resolve, mutations, meta
 from zeropoint_agent.handlers.api_models import ApiError
 from zeropoint_agent.xds.runner import XdsRunner
+
+PACKAGED_WEBUI_DIST = Path(__file__).resolve().parent / "webui"
+
+
+def _webui_dist() -> Path | None:
+    """Locate the WebUI bundle: explicit override, checkout build, then wheel."""
+    override = os.environ.get("ZEROPOINT_WEBUI_DIST")
+    if override:
+        path = Path(override)
+        return path if path.is_dir() else None
+    for path in (Path("webui/dist"), PACKAGED_WEBUI_DIST):
+        if (path / "index.html").is_file():
+            return path
+    return None
 
 
 class _ColoredFormatter(logging.Formatter):
@@ -105,7 +119,7 @@ def create_app() -> FastAPI:
 
     app = FastAPI(
         title="Zeropoint Agent API",
-        version="2.0.0",
+        version=agent_version(),
         lifespan=lifespan,
         responses={
             status: {"model": ApiError}
@@ -207,8 +221,8 @@ def create_app() -> FastAPI:
 
     app.openapi = openapi
 
-    webui_dist = Path(os.environ.get("ZEROPOINT_WEBUI_DIST", "webui/dist"))
-    if webui_dist.is_dir():
+    webui_dist = _webui_dist()
+    if webui_dist is not None:
         app.mount(
             "/",
             StaticFiles(directory=webui_dist, html=True),

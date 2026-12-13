@@ -203,7 +203,21 @@ exposure routing, mDNS behavior, REST resources, and restart semantics.
 ## Release
 
 The package version is declared in `pyproject.toml`. Create a GitHub release
-whose tag matches that version, for example `v2.0.0`. The release workflow
-validates the runtime, builds a universal wheel and source distribution, and
-publishes the generated OpenAPI documents.
+whose tag matches that version, for example `v3.0.0`. The release workflow
+validates the runtime, builds the production WebUI and stages it into the
+package (`scripts/stage-webui.py`), builds a universal wheel and source
+distribution, verifies both ship the WebUI and that the installed wheel serves
+it with the graph API (`scripts/verify-release.py`), and publishes the
+artifacts with the generated OpenAPI documents. The installed Agent serves the
+packaged WebUI at `/`; `ZEROPOINT_WEBUI_DIST` overrides it, and a checkout's
+`webui/dist` takes precedence during development.
+
+To reproduce a release build locally:
+
+```bash
+(cd webui && npm ci && npm run build)
+python scripts/stage-webui.py
+python -m build
+python scripts/verify-release.py artifacts dist 3.0.0
+```
 

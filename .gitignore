@@ -213,6 +213,9 @@ out/
 coverage/
 .tmp/
 temp/
+
+# Release-staged WebUI bundle (scripts/stage-webui.py)
+/src/zeropoint_agent/webui/
 tmp/
 .cache/
 
