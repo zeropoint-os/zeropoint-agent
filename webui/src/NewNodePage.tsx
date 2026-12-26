@@ -12,9 +12,10 @@
  *                  includes one (e.g. module install).
  *
  * The id of a node-kind creation comes from {parent}/{name} where
- * `name` is read from the form's `name` field. If the schema doesn't
- * have a `name` field we surface a clear error instead of inventing
- * an id.
+ * `name` is read from the form's `name` field. For types whose config
+ * has no `name`, the schema adds an id-only `name` field that is not
+ * sent in `config`. Request-level schema fields (e.g. a required
+ * creation confirmation) are sent beside `config`.
  */
 
 import { useState } from 'preact/hooks';
@@ -55,10 +56,16 @@ export function NewNodePage({
 
     const validate = (): string | null => {
         for (const f of schema.fields) {
-            if (!f.required) continue;
             const v = values[f.name];
-            if (v === undefined || v === null || v === '') {
-                return `Required field '${f.name}' is empty`;
+            if (f.required && (v === undefined || v === null || v === '')) {
+                return f.const === true
+                    ? `Check '${f.name}' to continue`
+                    : `Required field '${f.name}' is empty`;
+            }
+            if ('const' in f && v !== undefined && v !== f.const) {
+                return f.const === true
+                    ? `Check '${f.name}' to continue`
+                    : `Field '${f.name}' must be ${JSON.stringify(f.const)}`;
             }
         }
         if (schema.kind === 'node' && !('name' in values)) {
@@ -153,8 +160,17 @@ export async function createGraphNode(
 ) {
     const name = String(values.name);
     const newId = parentId ? `${parentId}/${name}` : name;
-    const { perms, ...config } = values;
+    const { perms, ...rest } = values;
+    const locations = new Map(schema.fields.map(f => [f.name, f.location]));
+    const config: Record<string, any> = {};
+    const request: Record<string, any> = {};
+    for (const [key, value] of Object.entries(rest)) {
+        const location = locations.get(key);
+        if (location === 'id') continue;
+        (location === 'request' ? request : config)[key] = value;
+    }
     const body = {
+        ...request,
         id: newId,
         type: schema.type,
         config,

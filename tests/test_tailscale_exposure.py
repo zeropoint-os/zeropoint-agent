@@ -14,7 +14,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from zeropoint_agent.dag import DAG
-from zeropoint_agent.inode import NodeStatus, ResolveMode
+from zeropoint_agent.inode import NodeStatus
 from zeropoint_agent.integrations.tailscale import manager
 from zeropoint_agent.integrations.tailscale.nodes import (
     ENROLLMENT_MAX_ATTEMPTS,
@@ -535,7 +535,7 @@ class TailscaleExposureTests(unittest.TestCase):
         dag.machine_name = MACHINE_NAME
         dag.xds_cache = FakeCache()
         add_system_roots(dag)
-        service_id, exposure_id = add_http_exposure(dag, "qbittorrent")
+        _, exposure_id = add_http_exposure(dag, "qbittorrent")
         child_id = add_tailscale_nodes(dag, exposure_id, 10000)
         child = dag.get(child_id).node
         child.allowed_users = ["app@example.com"]
@@ -549,14 +549,13 @@ class TailscaleExposureTests(unittest.TestCase):
         with patch.object(manager, "publish_port", return_value={"ok": True}):
             result = dag.get(child_id).node.resolve(
                 {SYSTEM_TAILSCALE_NODE_ID: root},
-                ResolveMode.LIVE,
             )
         self.assertEqual(result.status, NodeStatus.SUCCESS)
         self.assertEqual(
             result.output.url,
             "https://zeropoint-sahal-velas.example.ts.net:10000/",
         )
-        self.assertEqual(dag.xds_cache.routes[child_id].endpoint_id, service_id)
+        self.assertEqual(dag.xds_cache.routes[child_id].endpoint_id, exposure_id)
         self.assertEqual(
             dag.xds_cache.routes[child_id].allowed_users,
             ("app@example.com", "owner@example.com"),
@@ -571,7 +570,6 @@ class TailscaleExposureTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             with patch.dict(os.environ, {
                 "ZEROPOINT_ROOT_PATH": root,
-                "ZEROPOINT_MODE": "mock",
                 "ZEROPOINT_XDS_PORT": "0",
                 "ZEROPOINT_MDNS_ADVERTISE": "0",
                 "ZEROPOINT_SEED_ROOTS": "1",
@@ -624,7 +622,6 @@ class TailscaleExposureTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             with patch.dict(os.environ, {
                 "ZEROPOINT_ROOT_PATH": root,
-                "ZEROPOINT_MODE": "mock",
                 "ZEROPOINT_XDS_PORT": "0",
                 "ZEROPOINT_MDNS_ADVERTISE": "0",
                 "ZEROPOINT_SEED_ROOTS": "1",
@@ -673,7 +670,6 @@ class TailscaleExposureTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             with patch.dict(os.environ, {
                 "ZEROPOINT_ROOT_PATH": root,
-                "ZEROPOINT_MODE": "mock",
                 "ZEROPOINT_XDS_PORT": "0",
                 "ZEROPOINT_MDNS_ADVERTISE": "0",
                 "ZEROPOINT_SEED_ROOTS": "1",
@@ -686,13 +682,13 @@ class TailscaleExposureTests(unittest.TestCase):
                     original_child = TailnetExposure.remove
                     original_root = SystemTailscale.remove
 
-                    def child_remove(instance, mode):
+                    def child_remove(instance, input):
                         order.append("child")
-                        return original_child(instance, mode)
+                        return original_child(instance, input)
 
-                    def root_remove(instance, mode):
+                    def root_remove(instance, input):
                         order.append("root")
-                        return original_root(instance, mode)
+                        return original_root(instance, input)
 
                     with (
                         patch.object(TailnetExposure, "remove", child_remove),

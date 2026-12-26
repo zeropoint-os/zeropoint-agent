@@ -40,7 +40,6 @@
 	"postStartCommand": "bash .devcontainer/postStartCommand.sh",
 	"containerEnv": {
 		"ZP_MODULE_STORAGE": "${containerWorkspaceFolder}/modules",
-		"ZEROPOINT_MODE": "live",
 		"ZEROPOINT_AGENT_PORT": "2370",
 		"ZEROPOINT_WEBUI_PORT": "3030",
 		"ZEROPOINT_WEBUI_TEST_PORT": "2371",

@@ -8,8 +8,6 @@ from typing import Any, Dict
 
 from zeropoint_agent.inode import (
     NodeResult,
-    NodeStatus,
-    ResolveMode,
     default_property,
     friendly_name,
 )
@@ -49,7 +47,17 @@ class Module(Namespace):
                 result[entry.node.name] = node_id
         return result
 
-    def resolve(self, input: Any, mode: ResolveMode) -> NodeResult[NamespaceResult]:
+    def _already_produced(self) -> bool:
+        if self.dag is None or not self.id:
+            return False
+        terraform = self.dag.nodes.get(f"{self.id}/terraform")
+        return terraform is not None and terraform.producer_id == self.id
+
+    def resolve(self, input: Any) -> NodeResult[NamespaceResult]:
+        # The child graph is fully determined by the pinned source; once it
+        # has been produced there is nothing to re-plan.
+        if self._already_produced():
+            return NodeResult.success(self._namespace_result(input))
         parent_namespace = self.id.rpartition("/")[0] or "modules"
         plan = build_module_child_plan(
             self.name,
@@ -60,19 +68,4 @@ class Module(Namespace):
         )
         result = NodeResult.success(self._namespace_result(input))
         result.produced_nodes.extend(plan.specs)
-        return result
-
-    def verify(self, mode: ResolveMode) -> NodeResult[NamespaceResult]:
-        if self.dag is not None and self.id:
-            entry = self.dag.get(self.id)
-            terraform_id = f"{self.id}/terraform"
-            terraform = self.dag.nodes.get(terraform_id)
-            if (
-                isinstance(entry.output, NamespaceResult)
-                and terraform is not None
-                and terraform.producer_id == self.id
-            ):
-                return NodeResult.success(entry.output)
-        result = NodeResult()
-        result.status = NodeStatus.PENDING
         return result

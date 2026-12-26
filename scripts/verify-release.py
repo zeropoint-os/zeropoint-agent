@@ -6,9 +6,11 @@
         WebUI index and every local asset it references.
 
     verify-release.py smoke VERSION
-        Start the installed ``zeropoint-agent`` (from this interpreter's
-        environment) against a fresh temporary state directory, outside any
-        checkout, and check the WebUI, its assets, and the graph API.
+        Check the installed ``zeropoint-agent`` console script, then start the
+        installed Agent (from this interpreter's environment) through
+        ``test-agent.py`` — which injects a fake node runner so no Resolve
+        touches the host — against a fresh temporary state directory, outside
+        any checkout, and check the WebUI, its assets, and the graph API.
 """
 
 from __future__ import annotations
@@ -96,6 +98,12 @@ def smoke(version: str) -> None:
     agent = Path(sys.executable).parent / "zeropoint-agent"
     if not agent.is_file():
         raise SystemExit(f"installed console script not found: {agent}")
+    check = subprocess.run(
+        [str(agent), "serve", "--help"], capture_output=True, text=True,
+    )
+    if check.returncode != 0:
+        raise SystemExit(f"{agent} serve --help failed:\n{check.stderr}")
+    test_agent = Path(__file__).resolve().with_name("test-agent.py")
 
     port = _free_port()
     base = f"http://127.0.0.1:{port}"
@@ -103,7 +111,6 @@ def smoke(version: str) -> None:
         env = {
             **os.environ,
             "ZEROPOINT_ROOT_PATH": root,
-            "ZEROPOINT_MODE": "mock",
             "ZEROPOINT_SEED_ROOTS": "1",
             "ZEROPOINT_MDNS_ADVERTISE": "0",
             "ZEROPOINT_XDS_PORT": "0",
@@ -111,7 +118,8 @@ def smoke(version: str) -> None:
         }
         env.pop("ZEROPOINT_WEBUI_DIST", None)
         proc = subprocess.Popen(
-            [str(agent), "serve", "--host", "127.0.0.1", "--port", str(port)],
+            [sys.executable, str(test_agent),
+             "--host", "127.0.0.1", "--port", str(port)],
             cwd=root,
             env=env,
             stdout=subprocess.PIPE,

@@ -8,7 +8,6 @@ from typing import List, Optional
 from zeropoint_agent.hw_probe import HWProbe
 from zeropoint_agent.inode import (
     INode,
-    ResolveMode,
     NodeResult,
     default_property,
     friendly_name,
@@ -60,30 +59,11 @@ class Disk(INode[None, DiskResult]):
             holders=list(disk.holders),
         )
 
-    def resolve(self, input: None, mode: ResolveMode) -> NodeResult[DiskResult]:
-        if mode == ResolveMode.MOCK:
-            return NodeResult.success(DiskResult(
-                stable_id=self.stable_id,
-                name=self.name,
-                device_path=f"/dev/disk/by-id/{self.stable_id}",
-                size=1000000000, free=500000000))
-
+    def resolve(self, input: None) -> NodeResult[DiskResult]:
         result = self._probe()
         if result:
             return NodeResult.success(result)
         return NodeResult.failed(f"Disk not found: {self.stable_id}")
 
-    def verify(self, mode: ResolveMode) -> NodeResult[DiskResult]:
-        if mode == ResolveMode.MOCK:
-            return NodeResult.success(DiskResult(
-                stable_id=self.stable_id,
-                name=self.name,
-                device_path=f"/dev/disk/by-id/{self.stable_id}"))
-
-        result = self._probe()
-        if result:
-            return NodeResult.success(result)
-        return NodeResult()
-
-    def remove(self, mode: ResolveMode) -> NodeResult[DiskResult]:
+    def remove(self, input: None) -> NodeResult[DiskResult]:
         return NodeResult.success()

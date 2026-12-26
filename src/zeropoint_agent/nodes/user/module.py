@@ -26,10 +26,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, ClassVar, Dict, Optional
 
-from zeropoint_agent.inode import INode, NodeResult, ResolveMode, readonly
+from zeropoint_agent.inode import INode, NodeResult, readonly
 from zeropoint_agent.json_types import JsonValue
 from zeropoint_agent.nodes.config.var import VarResult
 from zeropoint_agent.nodes.config.namespace import NamespaceResult
+from zeropoint_agent.nodes.system._docker_ownership import (
+    NetworkOwner,
+    ensure_network,
+    remove_network,
+)
 from zeropoint_agent.terraform import TerraformError, TerraformExecutor
 
 logger = logging.getLogger(__name__)
@@ -116,54 +121,18 @@ def _flatten_inputs(input_val: Any) -> Dict[str, str]:
     return {}
 
 
-def _ensure_network(name: str) -> None:
-    """Create a docker bridge network if it doesn't exist."""
-    try:
-        import docker  # type: ignore
-        client = docker.from_env()
-        existing = {n.name for n in client.networks.list()}
-        if name not in existing:
-            client.networks.create(name, driver="bridge")
-            logger.info("created docker network %s", name)
-    except Exception as e:
-        check = subprocess.run(
-            ["docker", "network", "inspect", name],
-            capture_output=True, text=True)
-        if check.returncode == 0:
-            return
-        create = subprocess.run(
-            ["docker", "network", "create", name],
-            capture_output=True, text=True)
-        if create.returncode != 0:
-            raise RuntimeError(
-                f"failed to create docker network {name}: {create.stderr}"
-            ) from e
+def _ensure_network(name: str, owner: NetworkOwner) -> None:
+    """Converge the module bridge network, labelled with owner.
+
+    A same-named network that is unlabelled or owned by something else
+    raises NetworkConflict untouched.
+    """
+    ensure_network(name, "bridge", owner)
 
 
-def _remove_network(name: str) -> None:
-    inspect = subprocess.run(
-        ["docker", "network", "inspect", name],
-        capture_output=True,
-        text=True,
-        timeout=10,
-    )
-    if inspect.returncode != 0:
-        combined = f"{inspect.stdout}\n{inspect.stderr}".lower()
-        if "no such network" in combined or "not found" in combined:
-            return
-        raise RuntimeError(
-            f"failed to inspect docker network {name}: {inspect.stderr.strip()}"
-        )
-    removed = subprocess.run(
-        ["docker", "network", "rm", name],
-        capture_output=True,
-        text=True,
-        timeout=10,
-    )
-    if removed.returncode != 0:
-        raise RuntimeError(
-            f"failed to remove docker network {name}: {removed.stderr.strip()}"
-        )
+def _remove_network(name: str, owner: NetworkOwner) -> None:
+    """Remove the module network only if owner created it."""
+    remove_network(name, owner)
 
 
 def _git_clone_at_sha(url: str, sha: str, target: Path) -> None:
@@ -283,7 +252,7 @@ class Terraform(INode[Any, TerraformResult]):
     """
 
     # No editable fields on this class — config flows from Var parents.
-    # Hence type-level veto on `w`. Still deletable (calls remove()).
+    # Hence type-level veto on `w`. Still deletable (remove() destroys).
     default_perms: ClassVar[str] = "r-d"
 
     source: str = readonly()
@@ -295,6 +264,9 @@ class Terraform(INode[Any, TerraformResult]):
                 f"required system var {key!r} not provided "
                 f"(expected a Var parent with this name)")
         return v
+
+    def _network_owner(self) -> NetworkOwner:
+        return NetworkOwner(kind=type(self).__name__, owner_id=self.id)
 
     def _module_dir(self, tfvars: Dict[str, str]) -> Path:
         """The agent's working dir for this module — terraform state lives here.
@@ -348,33 +320,8 @@ class Terraform(INode[Any, TerraformResult]):
         result.containers = containers
         return result
 
-    def resolve(self, input: Any, mode: ResolveMode) -> NodeResult[TerraformResult]:
+    def resolve(self, input: Any) -> NodeResult[TerraformResult]:
         tfvars = _flatten_inputs(input)
-
-        if mode == ResolveMode.MOCK:
-            module_id = tfvars.get("zp_module_id", "mock-module")
-            main_ports = {"http": {"port": 8080, "protocol": "http"}}
-            mock = TerraformResult(
-                source=self.source,
-                module_id=module_id,
-                module_dir=f"/mock/{module_id}",
-                network_name=tfvars.get("zp_network_name", f"zeropoint-module-{module_id}"),
-                variables=tfvars,
-                main=f"{module_id}-main",
-                containers={
-                    f"{module_id}-main": ContainerInfo(
-                        name=f"{module_id}-main",
-                        ports=main_ports,
-                        ip="172.17.0.42",
-                        state="running",
-                    )
-                },
-                outputs={
-                    "main": f"{module_id}-main",
-                    "main_ports": main_ports,
-                },
-            )
-            return NodeResult.success(mock)
 
         try:
             module_dir = self._module_dir(tfvars)
@@ -390,7 +337,7 @@ class Terraform(INode[Any, TerraformResult]):
                 )
             tf_cwd = module_dir
 
-            _ensure_network(network_name)
+            _ensure_network(network_name, self._network_owner())
 
             tf = TerraformExecutor(tf_cwd)
             tf.init()
@@ -416,33 +363,7 @@ class Terraform(INode[Any, TerraformResult]):
             logger.exception("Terraform resolve failed")
             return NodeResult.failed(str(e))
 
-    def verify(self, mode: ResolveMode) -> NodeResult[TerraformResult]:
-        if mode == ResolveMode.MOCK:
-            # Defer to resolve() so the mock output (including main_ports
-            # for per-port sync) actually flows through. Returning SUCCESS
-            # here would short-circuit the executor and leave downstream
-            # OutputVars with no data to read.
-            return NodeResult.pending_reboot(TerraformResult(source=self.source))
-        # verify() can't compute paths from inputs (no parent access),
-        # so always defer to resolve(); terraform itself no-ops if already
-        # converged.
-        return NodeResult.pending_reboot(TerraformResult(source=self.source))
-
-    def remove(self, mode: ResolveMode) -> NodeResult[TerraformResult]:
-        if mode == ResolveMode.MOCK:
-            return NodeResult.success()
-        # remove() doesn't have parent access. A remove orchestrator
-        # walking the namespace can clean up the module dir + network
-        # after destroy. (TODO: thread input into remove() too.)
-        return NodeResult.success()
-
-    def remove_with_input(
-        self,
-        input: Any,
-        mode: ResolveMode,
-    ) -> NodeResult[TerraformResult]:
-        if mode == ResolveMode.MOCK:
-            return NodeResult.success()
+    def remove(self, input: Any) -> NodeResult[TerraformResult]:
         tfvars = _flatten_inputs(input)
         try:
             module_dir = self._module_dir(tfvars)
@@ -451,7 +372,7 @@ class Terraform(INode[Any, TerraformResult]):
                 terraform = TerraformExecutor(module_dir)
                 terraform.init()
                 terraform.destroy(tfvars)
-            _remove_network(network_name)
+            _remove_network(network_name, self._network_owner())
             if module_dir.exists():
                 shutil.rmtree(module_dir)
             return NodeResult.success(TerraformResult(

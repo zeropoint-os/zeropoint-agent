@@ -103,6 +103,7 @@ class ResolveCommandResponse(BaseModel):
         "queued",
         "blocked",
         "running",
+        "waiting",
         "succeeded",
         "failed",
         "cancelled",

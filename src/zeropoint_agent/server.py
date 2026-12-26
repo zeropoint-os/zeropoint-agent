@@ -35,13 +35,17 @@ from zeropoint_agent.nodes.hw.inventory import (
     SystemInventory,
     UsbInventory,
 )
-from zeropoint_agent.resolve_engine import ResolveAlreadyActive, ResolveEngine
+from zeropoint_agent.resolve_engine import (
+    NodeRunner,
+    ResolveAlreadyActive,
+    ResolveEngine,
+)
 from zeropoint_agent.sqlite_store import SQLiteGraphStore
 from zeropoint_agent.identity import agent_version, load_or_create_identity
-from zeropoint_agent.inode import ResolveMode
 from zeropoint_agent.handlers import health, dag, query, resolve, mutations, meta
 from zeropoint_agent.handlers.api_models import ApiError
 from zeropoint_agent.xds.runner import XdsRunner
+from zeropoint_agent.xds.rehydrate import republish_applied
 
 PACKAGED_WEBUI_DIST = Path(__file__).resolve().parent / "webui"
 
@@ -100,12 +104,15 @@ def setup_logging():
     return logger
 
 
-def create_app() -> FastAPI:
+def create_app(*, node_runner: NodeRunner | None = None) -> FastAPI:
     """Create and configure the FastAPI application.
 
     Does NOT configure logging — that's the caller's job (the CLI's
     `serve` does it; in-process callers leave the user's existing
     logging config in place).
+
+    `node_runner` replaces how the Resolve engine invokes node operations.
+    Production leaves it unset; tests inject fakes here.
     """
     logger = logging.getLogger(__name__)
 
@@ -382,23 +389,25 @@ def create_app() -> FastAPI:
         logger.info("Graph store initialized (%d nodes loaded)",
                     len(app.state.dag.nodes))
 
-        # Default resolve mode used by endpoints that don't override.
-        mode_str = os.environ.get("ZEROPOINT_MODE", "mock")
-        app.state.default_mode = mode_str
-        logger.info("Default resolve mode: %s", mode_str)
         app.state.resolve_engine = ResolveEngine(
             app.state.dag,
             app.state.store,
-            ResolveMode(mode_str),
+            node_runner,
         )
 
-        # xDS server: runs in every mode. In mock mode SystemEnvoy.resolve
-        # returns mock state without touching docker; in live mode it
-        # ensures the actual container is up.
+        # xDS server: SystemEnvoy.resolve ensures the actual container is
+        # up and points it at this control plane.
         app.state.xds = None
         xds_port = int(os.environ.get("ZEROPOINT_XDS_PORT", "18000"))
         try:
             runner = XdsRunner(port=xds_port)
+            # The xDS cache is in-memory: restore routes owned by applied
+            # graph nodes before the first snapshot is pushed to Envoy.
+            republish_applied(
+                app.state.dag,
+                runner.cache,
+                app.state.store.get_applied_graph_snapshot(),
+            )
             await runner.start()
             runner.attach_to_dag(app.state.dag)
             app.state.xds = runner
@@ -455,8 +464,13 @@ def create_app() -> FastAPI:
             await asyncio.to_thread(close_registry)
         except Exception:
             pass
-        mode_str = getattr(app.state, "default_mode", "mock")
-        if mode_str == "live":
+        dag_state = getattr(app.state, "dag", None)
+        envoy = (
+            dag_state.nodes.get("system/envoy")
+            if dag_state is not None else None
+        )
+        # Only stop a container this agent actually observed running.
+        if envoy is not None and getattr(envoy.output, "container_id", ""):
             try:
                 from zeropoint_agent.envoy_manager import stop_envoy
                 stop_envoy()

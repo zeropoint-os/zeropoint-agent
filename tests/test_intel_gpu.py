@@ -9,9 +9,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 from zeropoint_agent.hw_probe import GPU, HWProbe
-from zeropoint_agent.inode import ResolveMode
 from zeropoint_agent.dag import DAG
 from zeropoint_agent.nodes.config.namespace import Namespace
+from zeropoint_agent.nodes.hw._firmware import FirmwareStatus
 from zeropoint_agent.nodes.hw.intel_gpu import IntelGpu
 from zeropoint_agent.nodes.hw.inventory import GpuInventory
 from zeropoint_agent.resolve_engine import ResolveEngine
@@ -19,6 +19,21 @@ from zeropoint_agent.sqlite_store import SQLiteGraphStore
 
 
 class IntelGpuTests(unittest.TestCase):
+    def setUp(self):
+        # Firmware convergence has its own tests (test_driver_firmware);
+        # never touch the real host's packages or kernel log here.
+        patcher = patch(
+            "zeropoint_agent.nodes.hw.intel_gpu.converge",
+            return_value=(
+                "success",
+                FirmwareStatus(driver="i915", firmware_ok=True,
+                               packages=["firmware-misc-nonfree"]),
+                None,
+            ),
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_sysfs_probe_finds_intel_render_device(self):
         with tempfile.TemporaryDirectory() as root:
             root_path = Path(root)
@@ -72,7 +87,7 @@ class IntelGpuTests(unittest.TestCase):
         inventory = GpuInventory()
         inventory.id = "hardware/gpus"
         with patch.object(HWProbe, "get_gpus", return_value=[gpu]):
-            result = inventory.resolve(None, ResolveMode.LIVE)
+            result = inventory.resolve(None)
 
         self.assertEqual(len(result.produced_nodes), 1)
         produced = result.produced_nodes[0]
@@ -84,7 +99,7 @@ class IntelGpuTests(unittest.TestCase):
         self.assertEqual(produced.config["pci_address"], gpu.pci_address)
         self.assertEqual(produced.config["name"], "")
 
-    @patch("zeropoint_agent.nodes.hw.intel_gpu.subprocess.run")
+    @patch("zeropoint_agent.nodes.hw.intel_gpu.run_bounded")
     def test_intel_node_reports_current_driver_state(self, run):
         gpu = GPU(
             id="intel-0000_00_02_0",
@@ -107,7 +122,7 @@ class IntelGpuTests(unittest.TestCase):
             "Raptor Lake-P [Iris Xe Graphics] (rev 04)\n"
         )
         with patch.object(HWProbe, "_get_intel_gpus", return_value=[gpu]):
-            result = node.resolve(None, ResolveMode.LIVE)
+            result = node.resolve(None)
 
         self.assertEqual(
             result.output.name,
@@ -142,7 +157,7 @@ class IntelGpuTests(unittest.TestCase):
                     parents=["hardware"],
                     perms="r--",
                 )
-                engine = ResolveEngine(dag, store, ResolveMode.LIVE)
+                engine = ResolveEngine(dag, store)
                 with (
                     patch.object(HWProbe, "get_gpus", return_value=[]),
                     patch.object(HWProbe, "_get_intel_gpus", return_value=[]),

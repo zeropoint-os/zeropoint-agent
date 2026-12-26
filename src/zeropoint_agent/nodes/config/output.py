@@ -17,7 +17,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any, Optional, TypeVar
 
-from zeropoint_agent.inode import ResolveMode, NodeResult
+from zeropoint_agent.inode import NodeResult
 from zeropoint_agent.nodes.config.var import Var, VarResult
 
 logger = logging.getLogger(__name__)
@@ -93,16 +93,9 @@ class OutputVar(Var[T]):
 
     key: str = ""
 
-    def resolve(self, input: Any, mode: ResolveMode) -> NodeResult[VarResult[T]]:
+    def resolve(self, input: Any) -> NodeResult[VarResult[T]]:
         val = _read_output(input, self.key)
         if val is None:
-            if mode == ResolveMode.MOCK:
-                # Mocks can't know every module's specific outputs.
-                # Emit a synthetic placeholder so downstream consumers
-                # can still resolve in test/dev.
-                return NodeResult.success(VarResult(
-                    name=self.name,
-                    value=f"mock-output-{self.key}"))  # type: ignore[arg-type]
             return NodeResult.failed(
                 f"OutputVar {self.name} (key={self.key!r}) needs a parent "
                 f"providing an 'outputs' dict containing that key")

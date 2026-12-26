@@ -4,7 +4,8 @@ A node is a typed I → O expression. The output type O is the contract.
 Edges are type-checked bindings: parent.O must match child.I.
 
 dag.add() is the compiler — validates types at construction time.
-dag.resolve() is the runtime — propagates values through the graph.
+The Resolve engine is the runtime — it executes a durable command DAG that
+invokes each node's idempotent resolve(input) or remove(input).
 
 Node execution returns NodeResult[O]. The durable Resolve command DAG owns
 ordering, persistence, pause/cancel boundaries, and recovery.
@@ -63,13 +64,6 @@ def friendly_name(name: str):
     return decorate
 
 
-class ResolveMode(Enum):
-    """How to execute the graph."""
-    LIVE = "live"
-    DRY_RUN = "dry_run"
-    MOCK = "mock"
-
-
 class NodeStatus(Enum):
     """Status of a node in the graph."""
     PENDING = "pending"
@@ -80,50 +74,6 @@ class NodeStatus(Enum):
     BLOCKED = "blocked"
     SKIPPED = "skipped"
     PENDING_REBOOT = "pending_reboot"
-
-
-@dataclass
-class SystemdUnit:
-    """A systemd unit to be written for deferred execution."""
-    name: str                    # e.g. "zeropoint-part-sda1"
-    description: str
-    exec_start: str
-    after: List[str] = field(default_factory=list)   # systemd After= deps
-    requires: List[str] = field(default_factory=list) # systemd Requires= deps
-    condition_path_exists: Optional[str] = None       # skip if exists
-    condition_path_not_exists: Optional[str] = None   # skip if not exists
-    timeout_sec: int = 300
-    remain_after_exit: bool = True
-
-    def render(self) -> str:
-        """Render as a systemd unit file string."""
-        after = ""
-        if self.after:
-            after = "After=" + " ".join(self.after) + "\n"
-        requires = ""
-        if self.requires:
-            requires = "Requires=" + " ".join(self.requires) + "\n"
-        conditions = ""
-        if self.condition_path_exists:
-            conditions += f"ConditionPathExists={self.condition_path_exists}\n"
-        if self.condition_path_not_exists:
-            conditions += f"ConditionPathExists=!{self.condition_path_not_exists}\n"
-
-        return f"""[Unit]
-Description=ZeroPoint: {self.description}
-{after}{requires}{conditions}DefaultDependencies=no
-
-[Service]
-Type=oneshot
-RemainAfterExit={'yes' if self.remain_after_exit else 'no'}
-ExecStart={self.exec_start}
-TimeoutSec={self.timeout_sec}
-StandardOutput=journal+console
-StandardError=journal+console
-
-[Install]
-WantedBy=multi-user.target
-"""
 
 
 @dataclass(frozen=True)
@@ -166,16 +116,15 @@ class ProducedNode:
 
 class NodeResult(Generic[O]):
     """
-    Result of a node operation (resolve, verify, remove).
+    Result of a node operation (resolve, remove).
 
-    Bundles output, status, deferred work, and errors into one object.
+    Bundles output, status, produced child nodes, and errors into one object.
     Chainable builders for clean node implementations.
     """
 
     def __init__(self):
         self.output: Optional[O] = None
         self.status: NodeStatus = NodeStatus.PENDING
-        self.systemd_units: List[SystemdUnit] = []
         self.produced_nodes: List[ProducedNode] = []
         self.error: Optional[str] = None
 
@@ -206,6 +155,11 @@ class NodeResult(Generic[O]):
 
     @staticmethod
     def pending_reboot(output: O = None) -> "NodeResult[O]":
+        """Work is incomplete until the machine reboots.
+
+        The Resolve keeps the command incomplete, blocks its dependents,
+        and re-runs this node's idempotent operation after recovery.
+        """
         r = NodeResult()
         r.output = output
         r.status = NodeStatus.PENDING_REBOOT
@@ -218,10 +172,6 @@ class NodeResult(Generic[O]):
         r.status = NodeStatus.ERROR
         r.error = error
         return r
-
-    def add_unit(self, unit: SystemdUnit) -> "NodeResult[O]":
-        self.systemd_units.append(unit)
-        return self
 
     def produce(
         self,
@@ -248,29 +198,37 @@ class NodeResult(Generic[O]):
         return self
 
     def __repr__(self) -> str:
-        units = f", {len(self.systemd_units)} units" if self.systemd_units else ""
         produced = (
             f", {len(self.produced_nodes)} produced nodes"
             if self.produced_nodes else ""
         )
         err = f", error={self.error!r}" if self.error else ""
-        return f"NodeResult({self.status.value}{units}{produced}{err})"
+        return f"NodeResult({self.status.value}{produced}{err})"
 
 
 class INode(ABC, Generic[I, O]):
     """
     A typed transform in the graph: I → O.
 
-    All methods take a ResolveMode so the node can adapt its behavior:
-      LIVE     — real operations, real side effects
-      DRY_RUN  — real verify, skip execution
-      MOCK     — simulated everything
+    A node has exactly two idempotent operations, both invoked by the
+    Resolve engine with the parent outputs as input:
 
-    All methods return NodeResult[O]:
+      resolve(input) — inspect authoritative state and converge it to the
+                       node's desired definition. Already-converged state
+                       must return SUCCESS without repeating side effects.
+      remove(input)  — tear down what this node represents, given the
+                       applied parent outputs. Already-absent state must
+                       return SUCCESS.
+
+    Both return NodeResult[O]:
       - output: the O value (contract filled with runtime data)
-      - status: SUCCESS, PENDING_REBOOT, ERROR
-      - systemd_units: deferred work for next boot
+      - status: SUCCESS, PENDING_REBOOT, ERROR, ...
+      - produced_nodes: child definitions owned by this node
       - error: message if something went wrong
+
+    PENDING_REBOOT keeps the command incomplete and its dependents blocked;
+    the Resolve re-invokes the same operation after the machine restarts.
+    Nodes have no dry-run or mock behavior.
 
     Class-level attribute `default_perms` declares the type's default
     permissions string (3 chars from {r,w,d,*,-}). See
@@ -291,6 +249,11 @@ class INode(ABC, Generic[I, O]):
     default_property: ClassVar[Optional[str]] = None
     friendly_name_property: ClassVar[Optional[str]] = None
     refresh_on_resolve: ClassVar[bool] = False
+    # Warning for node types whose declaration authorizes destructive
+    # convergence (e.g. formatting a partition). The API then requires
+    # ``confirm: true`` when the node is created or re-targeted; Resolve
+    # never asks again.
+    creation_confirmation: ClassVar[Optional[str]] = None
 
     # Identity. Set by dag.add() (and rehydrate) so a node knows where
     # it lives in the graph without needing the DAG to pass it in.
@@ -317,70 +280,49 @@ class INode(ABC, Generic[I, O]):
         object.__setattr__(self, "_dag", value)
 
     @abstractmethod
-    def resolve(self, input: I, mode: ResolveMode) -> NodeResult[O]:
+    def resolve(self, input: I) -> NodeResult[O]:
         """
-        Produce output from input.
+        Converge authoritative state to this node's definition and report it.
 
-        In LIVE mode, perform real operations (sfdisk, mkfs, terraform, etc.)
-        In MOCK mode, return plausible output without side effects.
-        In DRY_RUN mode, return what would happen without executing.
-        """
-        ...
-
-    @abstractmethod
-    def verify(self, mode: ResolveMode) -> NodeResult[O]:
-        """
-        Check if actual state matches desired state.
-
-        In LIVE/DRY_RUN, probe real system state.
-        In MOCK, simulate verification.
-
-        Returns SUCCESS if converged, PENDING if not.
+        `input` is the desired output of the parent node(s). Must be
+        idempotent: it is re-run on refresh, after crashes, and after reboots.
         """
         ...
 
     @abstractmethod
-    def remove(self, mode: ResolveMode) -> NodeResult[O]:
+    def remove(self, input: I) -> NodeResult[O]:
         """
         Tear down what this node represents.
 
-        May return PENDING_REBOOT with systemd units for deferred teardown.
+        `input` is the applied output of the parent node(s) at the time the
+        node was last resolved. Must be idempotent: absent state is SUCCESS.
         """
         ...
 
-    def on_config_changed(self, old_config: dict, new_config: dict,
-                          mode: ResolveMode) -> None:
+    def on_config_changed(self, old_config: dict, new_config: dict) -> None:
         """
         Hook called by the mutation handler **before** a config change is
         persisted. Default: no-op.
 
-        Subclasses override to react to their own config changing (move a
-        directory, run a migration, drop a cache, etc.). The hook owns
-        any side effects: if it returns cleanly the change is persisted;
-        if it raises, the change is rejected and the user sees the error.
-
-        The hook MUST be idempotent or atomic — if it half-completes a
-        side effect and then raises, the system relies on the mutation
-        handler's snapshot guard to restore graph state, but the hook
-        itself is responsible for not leaving filesystem state corrupt.
+        Subclasses override to react to their own config changing (record
+        migration intent, validate, etc.). If it raises, the change is
+        rejected and the user sees the error. Side effects belong in
+        resolve(); the hook should only adjust the node's own definition.
 
         Args:
             old_config: the node's current (about-to-be-replaced) config
                 as a {field_name: value} dict.
             new_config: the desired config.
-            mode: the agent's resolve mode (LIVE / DRY_RUN / MOCK). MOCK
-                hooks should not perform real side effects.
         """
         return None
 
-    def on_result_applied(
-        self,
-        result: NodeResult[O],
-        mode: ResolveMode,
-    ) -> bool:
-        """Finalize runtime metadata after a result is durably accepted.
+    def on_result_applied(self, result: NodeResult[O]) -> bool:
+        """Finalize node-owned config after a resolve result is applied.
 
-        Return True when public node configuration changed and should be
-        persisted without advancing desired revision.
+        Called by the Resolve engine after a successful ``resolve`` result
+        is durably applied and before its command completes. Return True
+        when the node changed its own config (for example, clearing a
+        completed migration marker); the engine persists it without
+        advancing the desired revision. Default: no change.
         """
         return False

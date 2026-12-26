@@ -52,20 +52,25 @@ function NumberWidget({ value, readOnly, onChange }: WidgetProps) {
     );
 }
 
-function BoolWidget({ value, readOnly, onChange }: WidgetProps) {
+function BoolWidget({ value, schema, readOnly, onChange }: WidgetProps) {
     if (readOnly) {
         if (value === null || value === undefined)
             return <span class="widget-empty">{EMPTY_VALUE}</span>;
         return <span>{value ? 'true' : 'false'}</span>;
     }
+    // A field that must be true (schema `const: true`) is an
+    // acknowledgement: its description is what the user agrees to.
+    const acknowledgement = schema?.const === true && schema.description;
     return (
         <label class="widget-checkbox">
             <input
                 type="checkbox"
+                name={schema?.name}
                 checked={!!value}
+                required={!!schema?.required}
                 onChange={(e: any) => onChange?.(e.currentTarget.checked)}
             />
-            <span>{value ? 'true' : 'false'}</span>
+            <span>{acknowledgement || (value ? 'true' : 'false')}</span>
         </label>
     );
 }
@@ -363,7 +368,7 @@ function PathWidget({ value }: WidgetProps) {
 registerWidget('string',  StringWidget);
 registerWidget('number',  NumberWidget);
 registerWidget('integer', NumberWidget);
-registerWidget('bool',    BoolWidget);
+registerWidget(['bool', 'boolean'], BoolWidget);
 registerWidget(['list', 'dict', 'any'], ObjectWidget);
 registerWidget('json', JsonWidget);
 registerWidget('json_array', JsonArrayWidget);

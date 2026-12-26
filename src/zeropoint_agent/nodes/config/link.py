@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from zeropoint_agent.inode import INode, NodeResult, ResolveMode
+from zeropoint_agent.inode import INode, NodeResult
 
 
 @dataclass
@@ -25,14 +25,10 @@ class LinkNode(INode[Any, LinkResult]):
 
     target_id: str
 
-    def resolve(self, input: Any, mode: ResolveMode) -> NodeResult[LinkResult]:
-        del input, mode
+    def resolve(self, input: Any) -> NodeResult[LinkResult]:
+        del input
         return NodeResult.success(LinkResult(target_id=self.target_id))
 
-    def verify(self, mode: ResolveMode) -> NodeResult[LinkResult]:
-        del mode
-        return NodeResult.success(LinkResult(target_id=self.target_id))
-
-    def remove(self, mode: ResolveMode) -> NodeResult[LinkResult]:
-        del mode
+    def remove(self, input: Any) -> NodeResult[LinkResult]:
+        del input
         return NodeResult.success()

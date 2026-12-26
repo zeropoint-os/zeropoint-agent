@@ -99,45 +99,68 @@ async def resume_resolve(request: Request):
     response_model_exclude_none=True,
 )
 async def reboot(request: Request):
-    """Express a reboot in desired graph state and start the current Resolve."""
+    """Express a reboot in desired graph state and apply it.
+
+    The request is folded into the single Resolve: an active ``waiting``
+    (or ``queued``/``running``) Resolve is extended with the reboot command,
+    which runs while unrelated reboot-blocked commands stay waiting. With no
+    active Resolve one is started. A paused or cancelling Resolve is a 409:
+    resume or cancel it first.
+
+    A repeated request in the same boot while this boot's reboot is already
+    pending keeps the existing request instead of scheduling another.
+    """
     dag = request.app.state.dag
+    engine = _engine(request)
     if "system" not in dag.nodes:
         raise HTTPException(
             status_code=409,
             detail="system root is not present in the graph",
         )
+    try:
+        engine.check_extendable()
+    except ResolveAlreadyActive as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
     request_id = uuid.uuid4().hex
     requested_boot_id = current_boot_id()
-    with graph_transaction(dag):
-        if "system/reboot" not in dag.nodes:
-            dag.add(
-                "system/reboot",
-                Reboot(
-                    request_id=request_id,
-                    requested_boot_id=requested_boot_id,
-                ),
-                parents=["system"],
-                perms="r--",
-            )
-        else:
-            entry = dag.get("system/reboot")
-            entry.node.request_id = request_id
-            entry.node.requested_boot_id = requested_boot_id
-            entry.status = NodeStatus.PENDING
-            entry.output = None
-            entry.error = None
-            request.app.state.store.set_config(
-                "system/reboot",
-                {
-                    "request_id": request_id,
-                    "requested_boot_id": requested_boot_id,
-                },
-            )
-            request.app.state.store.update_status(
-                "system/reboot",
-                NodeStatus.PENDING.value,
-            )
+    entry = dag.nodes.get("system/reboot")
+    already_pending = (
+        entry is not None
+        and entry.node.request_id
+        and requested_boot_id
+        and entry.node.requested_boot_id == requested_boot_id
+        and entry.status in {NodeStatus.PENDING, NodeStatus.PENDING_REBOOT}
+    )
+    if not already_pending:
+        with graph_transaction(dag):
+            if entry is None:
+                dag.add(
+                    "system/reboot",
+                    Reboot(
+                        request_id=request_id,
+                        requested_boot_id=requested_boot_id,
+                    ),
+                    parents=["system"],
+                    perms="r--",
+                )
+            else:
+                entry.node.request_id = request_id
+                entry.node.requested_boot_id = requested_boot_id
+                entry.status = NodeStatus.PENDING
+                entry.output = None
+                entry.error = None
+                request.app.state.store.set_config(
+                    "system/reboot",
+                    {
+                        "request_id": request_id,
+                        "requested_boot_id": requested_boot_id,
+                    },
+                )
+                request.app.state.store.update_status(
+                    "system/reboot",
+                    NodeStatus.PENDING.value,
+                )
     try:
-        return _engine(request).start()
+        return engine.submit()
     except ResolveAlreadyActive as error:
         raise HTTPException(status_code=409, detail=str(error)) from error

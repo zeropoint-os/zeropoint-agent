@@ -15,7 +15,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any, ClassVar, Optional
 
-from zeropoint_agent.inode import INode, ResolveMode, NodeResult
+from zeropoint_agent.inode import INode, NodeResult
 
 logger = logging.getLogger(__name__)
 
@@ -47,17 +47,11 @@ class SystemDocker(INode[Any, SystemDockerResult]):
             logger.debug("docker probe failed: %s", e)
             return SystemDockerResult(running=False)
 
-    def resolve(self, input: Any, mode: ResolveMode) -> NodeResult[SystemDockerResult]:
-        if mode == ResolveMode.MOCK:
-            return NodeResult.success(SystemDockerResult(
-                running=True, version="mock", api_version="mock"))
+    def resolve(self, input: Any) -> NodeResult[SystemDockerResult]:
         result = self._probe()
         if result.running:
             return NodeResult.success(result)
         return NodeResult.failed("docker daemon not reachable", result)
 
-    def verify(self, mode: ResolveMode) -> NodeResult[SystemDockerResult]:
-        return self.resolve(None, mode)
-
-    def remove(self, mode: ResolveMode) -> NodeResult[SystemDockerResult]:
+    def remove(self, input: Any) -> NodeResult[SystemDockerResult]:
         return NodeResult.success()

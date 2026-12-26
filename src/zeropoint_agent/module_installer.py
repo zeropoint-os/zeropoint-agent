@@ -1,6 +1,6 @@
 """Module installer — wires a terraform module into the DAG.
 
-After this returns, calling `dag.resolve()` will run terraform.
+After this returns, the next Resolve will run terraform.
 
 Layout produced under `modules/<module_id>`:
 

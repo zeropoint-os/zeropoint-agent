@@ -26,6 +26,7 @@ export function TypePicker({
 
     const allowed = allowedTypes ? new Set(allowedTypes) : null;
     const entries = Object.values(schemas)
+        .filter(schema => schema.named !== false)
         .filter(schema => allowed === null || allowed.has(schema.type))
         .sort((a, b) => a.type.localeCompare(b.type));
 

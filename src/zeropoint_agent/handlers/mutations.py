@@ -12,7 +12,7 @@ from zeropoint_agent.handlers.graph_models import (
     NodeUpdateRequest,
     UpdateNodeResponse,
 )
-from zeropoint_agent.inode import NodeStatus, ResolveMode
+from zeropoint_agent.inode import NodeStatus
 from zeropoint_agent.interaction import DeleteNodesResponse
 from zeropoint_agent.graph_transaction import graph_transaction
 from zeropoint_agent.query import query_dag, _get_all_descendants, delete_closure
@@ -51,18 +51,6 @@ def _readonly_fields(cls: type) -> FrozenSet[str]:
         f.name for f in dataclasses.fields(cls)
         if f.metadata.get("readonly")
     )
-
-
-def _resolve_mode(request: Request) -> ResolveMode:
-    """Pull the agent's configured default resolve mode, defaulting to LIVE."""
-    state = request.app.state
-    if not hasattr(state, "default_mode"):
-        return ResolveMode.LIVE
-    return {
-        "live": ResolveMode.LIVE,
-        "dry_run": ResolveMode.DRY_RUN,
-        "mock": ResolveMode.MOCK,
-    }.get(state.default_mode, ResolveMode.LIVE)
 
 
 def _is_var_node(node: Any) -> bool:
@@ -129,9 +117,9 @@ async def update_node(
       1. Validate body shape, perms format, field names.
       2. Begin an immediate SQLite transaction.
       3. Call the node's `on_config_changed(old, new)` hook — this
-         is where side effects like DirectoryVar's directory move
-         happen. If the hook raises, we roll back and return the
-         error.
+         is where a node records intent such as DirectoryVar's pending
+         directory move (performed on the next resolve). If the hook
+         raises, we roll back and return the error.
       4. Apply the config + perms changes in memory.
       5. Persist to the store; invalidate descendants.
       6. On any exception in 3-5, SQLite rolls back and the in-memory
@@ -231,6 +219,18 @@ async def update_node(
                 if not _is_var_node(dag.get(parent_id).node)
             ]
 
+    confirmation = type(entry.node).creation_confirmation
+    if (
+        confirmation
+        and parents is not None
+        and list(parents) != list(entry.parents)
+        and getattr(body, "confirm", None) is not True
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail=f"changing parents requires confirm: true. {confirmation}",
+        )
+
     if parents is not None:
         if node_id in parents:
             raise HTTPException(
@@ -271,7 +271,6 @@ async def update_node(
 
     # ---- transactional apply -------------------------------------------
     invalidated = 0
-    mode = _resolve_mode(request)
     try:
         with graph_transaction(dag):
             if config is not None:
@@ -279,7 +278,7 @@ async def update_node(
                 # Hook may raise — that aborts the whole transaction.
                 merged_config = {**old_config, **config}
                 try:
-                    entry.node.on_config_changed(old_config, merged_config, mode)
+                    entry.node.on_config_changed(old_config, merged_config)
                 except Exception as e:
                     raise HTTPException(status_code=400, detail=str(e)) from e
 

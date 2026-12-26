@@ -8,7 +8,6 @@ The one exception is `serve`, which starts the API server directly.
 
 Environment:
     ZEROPOINT_AGENT_URL  base URL (default http://127.0.0.1:2370)
-    ZEROPOINT_MODE       default resolve mode for `serve` (live/dry_run/mock)
 """
 
 from __future__ import annotations
@@ -52,9 +51,11 @@ def _emit(resp: requests.Response) -> None:
     sys.exit(code)
 
 
-_ACTIVE_RESOLVE_STATUSES = {
-    "queued", "running", "waiting", "pause_requested", "paused",
-    "cancel_requested",
+# Polling stops at parked states: ``waiting`` (reboot required) and
+# ``paused`` stay persisted and resumable but need an outside action, so
+# the CLI returns them to the caller instead of waiting forever.
+_IN_FLIGHT_RESOLVE_STATUSES = {
+    "queued", "running", "pause_requested", "cancel_requested",
 }
 
 
@@ -66,7 +67,7 @@ def _should_wait_for_resolve(method: str, path: str, body: Any) -> bool:
     return bool(
         submits_resolve
         and isinstance(body, dict)
-        and body.get("status") in _ACTIVE_RESOLVE_STATUSES
+        and body.get("status") in _IN_FLIGHT_RESOLVE_STATUSES
     )
 
 
@@ -104,7 +105,7 @@ def _request_in_process(method: str, path: str,
             while True:
                 current = client.get("/api/graph/resolve")
                 current_body = current.json()
-                if current_body.get("status") not in _ACTIVE_RESOLVE_STATUSES:
+                if current_body.get("status") not in _IN_FLIGHT_RESOLVE_STATUSES:
                     resp = current
                     break
                 time.sleep(0.05)
@@ -127,7 +128,7 @@ def _wait_remote_resolve(method: str, path: str, response):
         )
         current.raise_for_status()
         current_body = current.json()
-        if current_body.get("status") not in _ACTIVE_RESOLVE_STATUSES:
+        if current_body.get("status") not in _IN_FLIGHT_RESOLVE_STATUSES:
             return current
         time.sleep(0.1)
 
@@ -276,10 +277,13 @@ def node_get(node_id: str):
               help="Creator-assigned tag for categorized views (repeatable).")
 @click.option("--default-property",
               help="Existing resource property to promote in clients.")
+@click.option("--confirm", is_flag=True,
+              help="Confirm creating a node type whose declaration "
+                   "authorizes destructive changes (e.g. formatting).")
 def node_add(node_type: str, node_id: str,
              parents: Tuple[str, ...], config_kvs: Tuple[str, ...],
              perms: str, tags: Tuple[str, ...],
-             default_property: Optional[str]):
+             default_property: Optional[str], confirm: bool):
     """Create a new node. Errors 409 if the id already exists."""
     payload = {
         "id": node_id,
@@ -290,6 +294,8 @@ def node_add(node_type: str, node_id: str,
         "tags": list(tags),
         "default_property": default_property,
     }
+    if confirm:
+        payload["confirm"] = True
     _emit(_request("POST", "/api/graph/nodes", json=payload))
 
 
@@ -306,10 +312,13 @@ def node_add(node_type: str, node_id: str,
               help="Creator-assigned tag for categorized views (repeatable).")
 @click.option("--default-property",
               help="Existing resource property to promote in clients.")
+@click.option("--confirm", is_flag=True,
+              help="Confirm creating a node type whose declaration "
+                   "authorizes destructive changes (e.g. formatting).")
 def node_ensure(node_type: str, node_id: str,
                 parents: Tuple[str, ...], config_kvs: Tuple[str, ...],
                 perms: str, tags: Tuple[str, ...],
-                default_property: Optional[str]):
+                default_property: Optional[str], confirm: bool):
     """Create the node if absent; do nothing if it already exists.
 
     Same shape as `add`, but tolerates 409 (already-exists). Use this
@@ -325,6 +334,8 @@ def node_ensure(node_type: str, node_id: str,
         "tags": list(tags),
         "default_property": default_property,
     }
+    if confirm:
+        payload["confirm"] = True
     resp = _request("POST", "/api/graph/nodes", json=payload)
     if resp.status_code == 409:
         click.echo(json.dumps({"ok": True, "node_id": node_id,

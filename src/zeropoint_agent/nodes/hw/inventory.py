@@ -15,11 +15,15 @@ from zeropoint_agent.hw_probe import HWProbe
 from zeropoint_agent.inode import (
     INode,
     NodeResult,
-    ResolveMode,
     default_property,
     friendly_name,
 )
 from zeropoint_agent.json_types import JsonValue
+from zeropoint_agent.nodes.hw.intel_bluetooth import IntelBluetooth
+from zeropoint_agent.nodes.hw.intel_ax101 import IntelAx101BackportsWifi
+from zeropoint_agent.nodes.hw.intel_wifi import IntelWifi
+from zeropoint_agent.nodes.hw.rtl8168 import Rtl8168Nic
+from zeropoint_agent.nodes.hw.rtl8761b import Rtl8761bBluetooth
 
 Detected = TypeVar("Detected")
 
@@ -151,13 +155,7 @@ class HardwareDevice(INode[None, HardwareDeviceResult]):
     name: str = ""
     attributes: Dict[str, JsonValue] = field(default_factory=dict)
 
-    def resolve(self, input, mode: ResolveMode) -> NodeResult[HardwareDeviceResult]:
-        if mode == ResolveMode.MOCK:
-            return NodeResult.success(HardwareDeviceResult(
-                self.kind,
-                self.stable_id,
-                dict(self.attributes),
-            ))
+    def resolve(self, input) -> NodeResult[HardwareDeviceResult]:
         current = _DEVICE_PROBES[self.kind]().get(self.stable_id)
         if current is None:
             return NodeResult.failed(
@@ -169,19 +167,7 @@ class HardwareDevice(INode[None, HardwareDeviceResult]):
             current,
         ))
 
-    def verify(self, mode: ResolveMode) -> NodeResult[HardwareDeviceResult]:
-        if mode == ResolveMode.MOCK:
-            return self.resolve(None, mode)
-        current = _DEVICE_PROBES[self.kind]().get(self.stable_id)
-        if current is None:
-            return NodeResult()
-        return NodeResult.success(HardwareDeviceResult(
-            self.kind,
-            self.stable_id,
-            current,
-        ))
-
-    def remove(self, mode: ResolveMode) -> NodeResult[HardwareDeviceResult]:
+    def remove(self, input) -> NodeResult[HardwareDeviceResult]:
         return NodeResult.success()
 
 
@@ -213,12 +199,8 @@ class HardwareInventory(INode[None, HardwareInventoryResult], ABC, Generic[Detec
     ) -> None:
         """Add one detected device and any owned subtree to the result."""
 
-    def resolve(
-        self,
-        input,
-        mode: ResolveMode,
-    ) -> NodeResult[HardwareInventoryResult]:
-        detected = {} if mode == ResolveMode.MOCK else self.probe()
+    def resolve(self, input) -> NodeResult[HardwareInventoryResult]:
+        detected = self.probe()
         result = NodeResult.success(HardwareInventoryResult(kind=self.kind))
         for stable_id, value in detected.items():
             node_id = f"{self.id}/{node_segment(stable_id)}"
@@ -226,14 +208,16 @@ class HardwareInventory(INode[None, HardwareInventoryResult], ABC, Generic[Detec
             self.produce_device(result, stable_id, value, node_id)
         return result
 
-    def verify(self, mode: ResolveMode) -> NodeResult[HardwareInventoryResult]:
-        return NodeResult()
-
-    def remove(self, mode: ResolveMode) -> NodeResult[HardwareInventoryResult]:
+    def remove(self, input) -> NodeResult[HardwareInventoryResult]:
         return NodeResult.success()
 
 
 class FlatHardwareInventory(HardwareInventory[Dict[str, Any]], ABC):
+    # Concrete device kinds this inventory can select, in order. Each kind
+    # decides ``matches(stable_id, detected)`` and builds itself with
+    # ``from_detected``; unmatched devices stay read-only HardwareDevices.
+    device_kinds: ClassVar[tuple] = ()
+
     def produce_device(
         self,
         result: NodeResult[HardwareInventoryResult],
@@ -241,14 +225,25 @@ class FlatHardwareInventory(HardwareInventory[Dict[str, Any]], ABC):
         detected: Dict[str, Any],
         node_id: str,
     ) -> None:
-        result.produce(
-            node_id,
-            HardwareDevice(
+        name = self.device_name(detected)
+        kind = next(
+            (kind for kind in self.device_kinds
+             if kind.matches(stable_id, detected)),
+            None,
+        )
+        node = (
+            kind.from_detected(stable_id, detected, name)
+            if kind is not None
+            else HardwareDevice(
                 kind=self.kind,
                 stable_id=stable_id,
-                name=self.device_name(detected),
+                name=name,
                 attributes=detected,
-            ),
+            )
+        )
+        result.produce(
+            node_id,
+            node,
             parents=[self.id],
             perms="r--",
             tags=["hardware", *self.device_tags],
@@ -319,6 +314,7 @@ class UsbInventory(FlatHardwareInventory):
     kind: ClassVar[str] = "usb"
     display_name: ClassVar[str] = "usbs"
     device_tags: ClassVar[tuple[str, ...]] = ("usb",)
+    device_kinds: ClassVar[tuple] = (IntelBluetooth, Rtl8761bBluetooth)
 
     def probe(self) -> Mapping[str, Dict[str, Any]]:
         return _usb_devices()
@@ -330,6 +326,10 @@ class PciInventory(FlatHardwareInventory):
     kind: ClassVar[str] = "pci"
     display_name: ClassVar[str] = "pcis"
     device_tags: ClassVar[tuple[str, ...]] = ("pci",)
+    # Most specific first: the AX101 implementation precedes generic IntelWifi.
+    device_kinds: ClassVar[tuple] = (
+        IntelAx101BackportsWifi, IntelWifi, Rtl8168Nic,
+    )
 
     def probe(self) -> Mapping[str, Dict[str, Any]]:
         return _pci_devices()

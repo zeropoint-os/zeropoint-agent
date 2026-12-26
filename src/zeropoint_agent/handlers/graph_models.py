@@ -285,12 +285,20 @@ def _build_node_models() -> tuple[Any, Any, Any]:
         globals()[resource_model.__name__] = resource_model
         resource_models.append(resource_model)
 
+        confirmation = getattr(node_class, "creation_confirmation", None)
+        confirm_fields: Dict[str, tuple[Any, Any]] = {}
+        if confirmation:
+            confirm_fields["confirm"] = (
+                Literal[True],
+                Field(..., description=confirmation),
+            )
         create_model_type = create_model(
             f"{node_class.__name__}CreateRequest",
             __module__=__name__,
             __base__=NodeCreateBase,
             type=(Literal[short_name], ...),
             config=(create_config_model, ...),
+            **confirm_fields,
         )
         globals()[create_model_type.__name__] = create_model_type
         create_models.append(create_model_type)
@@ -301,6 +309,15 @@ def _build_node_models() -> tuple[Any, Any, Any]:
             __base__=NodeUpdateBase,
             type=(Literal[short_name], ...),
             config=(Optional[update_config_model], None),
+            **(
+                {"confirm": (
+                    Optional[bool],
+                    Field(None, description=(
+                        "Required as true to change parents: " + confirmation
+                    )),
+                )}
+                if confirmation else {}
+            ),
         )
         globals()[update_model_type.__name__] = update_model_type
         update_models.append(update_model_type)

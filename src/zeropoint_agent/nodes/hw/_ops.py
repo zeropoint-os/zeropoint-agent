@@ -8,11 +8,11 @@ import subprocess
 from dataclasses import dataclass
 from typing import List, Optional
 
+from zeropoint_agent.nodes._process import run_bounded
+
 logger = logging.getLogger(__name__)
 
 BY_ID_DIR = "/dev/disk/by-id"
-FSTAB = "/etc/fstab"
-FSTAB_MARKER = "# zeropoint-agent"
 
 
 @dataclass
@@ -33,17 +33,15 @@ def run(
     timeout: int = 120,
 ) -> RunResult:
     logger.info("hw op: %s", " ".join(cmd))
-    proc = subprocess.run(
-        cmd,
-        input=input_text,
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-    )
+    # Own process group: a timeout kills the whole tree (mkfs, sfdisk...)
+    # before TimeoutExpired reaches the caller.
+    proc = run_bounded(cmd, timeout, input_text=input_text)
+    if proc.not_found:
+        raise FileNotFoundError(proc.stderr)
+    if proc.timed_out:
+        raise subprocess.TimeoutExpired(cmd, timeout, proc.stdout, proc.stderr)
     return RunResult(
-        returncode=proc.returncode,
-        stdout=(proc.stdout or "").strip(),
-        stderr=(proc.stderr or "").strip(),
+        returncode=proc.returncode, stdout=proc.stdout, stderr=proc.stderr,
     )
 
 
@@ -61,21 +59,6 @@ def device_for(stable_id: str) -> Optional[str]:
         return os.path.realpath(path)
     fallback = f"/dev/{stable_id}"
     return os.path.realpath(fallback) if os.path.exists(fallback) else None
-
-
-def blkid_value(device: str, tag: str) -> Optional[str]:
-    if not device:
-        return None
-    result = run(["blkid", "-s", tag, "-o", "value", device], timeout=30)
-    return result.stdout if result.ok and result.stdout else None
-
-
-def fs_type(device: str) -> Optional[str]:
-    return blkid_value(device, "TYPE")
-
-
-def fs_uuid(device: str) -> Optional[str]:
-    return blkid_value(device, "UUID")
 
 
 def is_mounted(mountpoint: str) -> bool:
@@ -122,26 +105,6 @@ def settle() -> None:
             logger.warning("settle step %s skipped: %s", command[0], error)
 
 
-def make_filesystem(
-    device: str,
-    filesystem: str,
-    label: Optional[str] = None,
-) -> RunResult:
-    command = [f"mkfs.{filesystem}"]
-    if label:
-        command += (
-            ["-n", label] if filesystem in {"vfat", "fat"} else ["-L", label]
-        )
-    if filesystem.startswith("ext"):
-        command.append("-F")
-    command.append(device)
-    return run(command, timeout=600)
-
-
-def wipe(device: str) -> RunResult:
-    return run(["wipefs", "-a", device])
-
-
 def mount(device: str, mountpoint: str, options: str = "defaults") -> RunResult:
     os.makedirs(mountpoint, exist_ok=True)
     command = ["mount"]
@@ -152,56 +115,3 @@ def mount(device: str, mountpoint: str, options: str = "defaults") -> RunResult:
 
 def umount(mountpoint: str) -> RunResult:
     return run(["umount", mountpoint], timeout=60)
-
-
-def ensure_fstab(
-    uuid: str,
-    mountpoint: str,
-    filesystem: str,
-    options: str = "defaults",
-    path: str = FSTAB,
-) -> None:
-    if not uuid or not mountpoint:
-        return
-    line = (
-        f"UUID={uuid} {mountpoint} {filesystem} {options or 'defaults'} "
-        f"0 2  {FSTAB_MARKER}\n"
-    )
-    kept: List[str] = []
-    try:
-        with open(path, "r", encoding="utf-8") as file:
-            for existing in file:
-                parts = existing.split()
-                if (
-                    FSTAB_MARKER in existing
-                    and len(parts) >= 2
-                    and parts[1] == mountpoint
-                ):
-                    continue
-                kept.append(existing)
-    except FileNotFoundError:
-        pass
-    if kept and not kept[-1].endswith("\n"):
-        kept[-1] += "\n"
-    kept.append(line)
-    with open(path, "w", encoding="utf-8") as file:
-        file.writelines(kept)
-
-
-def remove_fstab(mountpoint: str, path: str = FSTAB) -> None:
-    try:
-        with open(path, "r", encoding="utf-8") as file:
-            lines = file.readlines()
-    except FileNotFoundError:
-        return
-    kept = [
-        line for line in lines
-        if not (
-            FSTAB_MARKER in line
-            and len(parts := line.split()) >= 2
-            and parts[1] == mountpoint
-        )
-    ]
-    if len(kept) != len(lines):
-        with open(path, "w", encoding="utf-8") as file:
-            file.writelines(kept)
