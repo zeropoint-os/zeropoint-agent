@@ -15,7 +15,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any, Optional
 
-from zeropoint_agent.inode import ResolveMode, NodeResult
+from zeropoint_agent.inode import NodeResult
 from zeropoint_agent.nodes.config.namespace import NamespaceResult
 from zeropoint_agent.nodes.config.var import Var, VarResult
 
@@ -72,7 +72,7 @@ class NamespacedVar(Var[str]):
 
     spec: str = "leaf"
 
-    def resolve(self, input: Any, mode: ResolveMode) -> NodeResult[VarResult[str]]:
+    def resolve(self, input: Any) -> NodeResult[VarResult[str]]:
         path = _inherited_path(input)
         if path is None:
             return NodeResult.failed(

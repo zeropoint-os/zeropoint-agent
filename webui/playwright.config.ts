@@ -35,12 +35,11 @@ export default defineConfig({
     ],
     webServer: {
         // Spin up the agent on a clean tmp data dir for each test run.
-        // Run from the repo root so the agent finds webui/dist/. Use
-        // MOCK mode so resolve() never hits the network or docker.
-        // Seed the canonical graph before the server starts serving.
-        // xDS server runs in every mode; no force flag needed. Mock
-        // mode just means SystemEnvoy.resolve doesn't touch docker.
-        command: `bash -c "set -e; cd .. && rm -rf /tmp/zp-pw && mkdir -p /tmp/zp-pw && export ZEROPOINT_ROOT_PATH=/tmp/zp-pw ZEROPOINT_MODE=mock ZEROPOINT_AGENT_PORT=${agentPort} ZEROPOINT_XDS_PORT=${xdsPort}; python scripts/defaults.py >/dev/null; zeropoint-agent serve --port ${agentPort}"`,
+        // Run from the repo root so the agent finds webui/dist/. The test
+        // agent injects a fake node runner, so a Resolve never touches the
+        // host (docker, disks, network). Seed the canonical graph before
+        // the server starts serving.
+        command: `bash -c "set -e; cd .. && rm -rf /tmp/zp-pw && mkdir -p /tmp/zp-pw && export ZEROPOINT_ROOT_PATH=/tmp/zp-pw ZEROPOINT_AGENT_PORT=${agentPort} ZEROPOINT_XDS_PORT=${xdsPort}; python scripts/defaults.py >/dev/null; python scripts/test-agent.py --port ${agentPort}"`,
         url: `${baseURL}/api/health`,
         timeout: 30_000,
         reuseExistingServer: !process.env.CI,

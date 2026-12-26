@@ -14,7 +14,6 @@
                 "PYTHONPATH": "${workspaceFolder}/src",
                 "PYTHONUNBUFFERED": "1",
                 "ZEROPOINT_ROOT_PATH": "${workspaceFolder}",
-                "ZEROPOINT_MODE": "live",
                 "ZP_MODULE_STORAGE": "${workspaceFolder}/modules"
             },
             "preLaunchTask": "prepare-agent-live",

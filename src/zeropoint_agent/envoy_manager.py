@@ -6,13 +6,19 @@ single Envoy container named `zeropoint-envoy`, connected to the
 upstream clusters. The bootstrap config is regenerated on every start
 so a moving xDS gateway IP doesn't stick.
 
-In mock mode we don't touch Docker.
+The container is verified, not assumed: ``ensure_envoy`` succeeds only when
+Docker reports it running and Envoy's admin API reports ``LIVE`` (initial
+xDS configuration received).
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import os
+import re
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -153,15 +159,41 @@ def _network_gateway(client) -> Optional[str]:
     return None
 
 
+class EnvoyError(RuntimeError):
+    """Envoy could not be brought to a running, initialized state."""
+
+    def __init__(self, message: str, info: Optional[dict] = None):
+        super().__init__(message)
+        self.info = info or {}
+
+
+# Labels identify containers this module owns and the exact desired spec, so
+# a container from an older spec, or a leftover from an interrupted create,
+# is recognized and replaced rather than trusted.
+OWNER_LABEL = "zeropoint.owner"
+OWNER_VALUE = "envoy"
+SPEC_LABEL = "zeropoint.spec"
+# Docker clients (and compose) rename a container to ``<id>_<name>`` while
+# recreating it; an interrupted recreate leaves that temporary behind.
+_TEMPORARY_NAME = re.compile(rf"^/?[0-9a-f]{{6,64}}_{re.escape(CONTAINER_NAME)}$")
+
+# Envoy's admin /server_info state once it has its initial xDS configuration.
+LIVE = "LIVE"
+DEFAULT_STARTUP_TIMEOUT = 60.0
+POLL_INTERVAL = 0.5
+
+
 def _ensure_image(client, image: str) -> None:
     try:
         client.images.get(image)
+        return
     except Exception:
-        logger.info("pulling envoy image %s", image)
-        try:
-            client.images.pull(image)
-        except Exception as e:
-            logger.warning("failed to pull envoy image: %s", e)
+        pass
+    logger.info("pulling envoy image %s", image)
+    try:
+        client.images.pull(image)
+    except Exception as e:
+        raise EnvoyError(f"envoy image {image} unavailable: {e}") from e
 
 
 def _container_info(container, image: str = "") -> dict:
@@ -182,64 +214,213 @@ def _container_info(container, image: str = "") -> dict:
     }
 
 
-def ensure_envoy(
-    xds_port: int = 18000,
-    http_port: int = 80,
-    https_port: int = 443,
-    image: str = DEFAULT_IMAGE,
-) -> Optional[dict]:
-    """Ensure the zeropoint-envoy container is running and points at our xDS.
+def desired_spec(
+    image: str, bootstrap: str, xds_port: int, http_port: int, https_port: int,
+) -> str:
+    """Stable digest of everything that requires recreating the container."""
+    material = json.dumps({
+        "image": image, "bootstrap": bootstrap, "xds_port": xds_port,
+        "http_port": http_port, "https_port": https_port,
+        "admin_port": ADMIN_PORT, "network": NETWORK_NAME,
+    }, sort_keys=True)
+    return hashlib.sha256(material.encode()).hexdigest()[:16]
 
-    Returns a dict describing the container state (state, image, id) or
-    None if docker is unavailable. Idempotent — safe to call repeatedly.
-    """
-    client = _docker_client()
-    if client is None:
+
+def _labels(container) -> dict:
+    return ((container.attrs or {}).get("Config") or {}).get("Labels") or {}
+
+
+def _remove(container, why: str) -> None:
+    logger.info("removing envoy container %s (%s): %s",
+                getattr(container, "name", "?"), container.status, why)
+    try:
+        container.remove(force=True)
+    except Exception as e:
+        if "no such container" not in str(e).lower():
+            raise EnvoyError(f"removing stale envoy container failed: {e}") from e
+
+
+def _clean_temporaries(client) -> None:
+    """Remove owned containers that are not the canonical one."""
+    candidates = {}
+    for filters in (
+        {"label": f"{OWNER_LABEL}={OWNER_VALUE}"},
+        {"name": CONTAINER_NAME},
+    ):
+        for container in client.containers.list(all=True, filters=filters):
+            candidates[container.id] = container
+    for container in candidates.values():
+        name = (container.name or "").lstrip("/")
+        if name == CONTAINER_NAME:
+            continue
+        if (
+            _labels(container).get(OWNER_LABEL) == OWNER_VALUE
+            or _TEMPORARY_NAME.match(name)
+        ):
+            _remove(container, "stale temporary envoy container")
+
+
+def _find(client):
+    import docker.errors  # type: ignore
+    try:
+        return client.containers.get(CONTAINER_NAME)
+    except docker.errors.NotFound:
         return None
 
-    gateway = _network_gateway(client) or "host.docker.internal"
-    bootstrap = write_bootstrap(gateway, xds_port)
-    _ensure_image(client, image)
 
+def _create(client, image, bootstrap, spec, http_port, https_port):
+    """Create the canonical container; a timed-out create is re-read."""
     try:
-        c = client.containers.get(CONTAINER_NAME)
-    except Exception:
-        c = None
-
-    if c is not None:
-        if c.status == "running":
-            logger.info("envoy already running (id=%s)", c.short_id)
-            return _container_info(c, image)
-        try:
-            c.start()
-            logger.info("started existing envoy container (id=%s)", c.short_id)
-            return _container_info(c, image)
-        except Exception as e:
-            logger.warning("failed to start existing envoy: %s; recreating", e)
-            try:
-                c.remove(force=True)
-            except Exception:
-                pass
-
-    try:
-        c = client.containers.run(
+        return client.containers.create(
             image=image,
             name=CONTAINER_NAME,
             command=["-c", "/etc/envoy/bootstrap.yaml", "--service-node",
                      "zeropoint-node", "--service-cluster", "zeropoint-cluster"],
             detach=True,
-            volumes={str(bootstrap): {"bind": "/etc/envoy/bootstrap.yaml", "mode": "ro"}},
+            volumes={str(bootstrap): {
+                "bind": "/etc/envoy/bootstrap.yaml", "mode": "ro",
+            }},
             ports={f"{http_port}/tcp": http_port,
                    f"{https_port}/tcp": https_port,
                    f"{ADMIN_PORT}/tcp": ADMIN_PORT},
             restart_policy={"Name": "unless-stopped"},
             network=NETWORK_NAME,
+            labels={OWNER_LABEL: OWNER_VALUE, SPEC_LABEL: spec},
         )
-        logger.info("created envoy container (id=%s)", c.short_id)
-        return _container_info(c, image)
     except Exception as e:
-        logger.error("failed to start envoy container: %s", e)
-        return {"state": "error", "image": image, "error": str(e)}
+        # The daemon may have created it after the client gave up waiting
+        # (slow disk), or a concurrent attempt won the name. Either way the
+        # authoritative state is what the daemon now holds.
+        existing = _find(client)
+        if existing is not None and _labels(existing).get(SPEC_LABEL) == spec:
+            logger.warning(
+                "envoy create reported %s, but the container exists; "
+                "continuing with it", e,
+            )
+            return existing
+        raise EnvoyError(f"creating envoy container failed: {e}") from e
+
+
+def _start(container) -> None:
+    try:
+        container.start()
+    except Exception as e:
+        container.reload()
+        if container.status != "running":
+            raise EnvoyError(f"starting envoy container failed: {e}") from e
+        logger.warning("envoy start reported %s, but it is running", e)
+
+
+def _admin_urls(container) -> list[str]:
+    urls = [f"http://127.0.0.1:{ADMIN_PORT}"]
+    networks = (
+        ((container.attrs or {}).get("NetworkSettings") or {}).get("Networks")
+        or {}
+    )
+    for network in networks.values():
+        address = (network or {}).get("IPAddress")
+        if address:
+            urls.append(f"http://{address}:{ADMIN_PORT}")
+    return urls
+
+
+def admin_state(container) -> Optional[str]:
+    """Envoy's own initialization state from its admin ``/server_info``."""
+    import urllib.request
+
+    for url in _admin_urls(container):
+        try:
+            with urllib.request.urlopen(f"{url}/server_info", timeout=2) as r:
+                return str(json.load(r).get("state") or "") or None
+        except Exception:
+            continue
+    return None
+
+
+def _wait_live(container, timeout: float) -> dict:
+    """Wait until the container runs and Envoy reports LIVE.
+
+    ``timeout < 0`` waits indefinitely. Returns the final observation; the
+    caller decides whether it is converged.
+    """
+    deadline = None if timeout < 0 else time.monotonic() + timeout
+    while True:
+        info = _container_info(container)
+        info["envoy_state"] = (
+            admin_state(container) if info["state"] == "running" else None
+        )
+        if info["state"] == "running" and info["envoy_state"] == LIVE:
+            return info
+        if info["state"] in {"exited", "dead"}:
+            return info
+        if deadline is not None and time.monotonic() >= deadline:
+            return info
+        time.sleep(POLL_INTERVAL)
+
+
+def ensure_envoy(
+    xds_port: int = 18000,
+    http_port: int = 80,
+    https_port: int = 443,
+    image: str = DEFAULT_IMAGE,
+    startup_timeout: float = DEFAULT_STARTUP_TIMEOUT,
+) -> dict:
+    """Converge the zeropoint-envoy container and verify Envoy is LIVE.
+
+    Idempotent and safe to retry after a crash or timeout: leftover
+    temporaries are removed, a canonical container from another spec or one
+    that never ran (``created``) or died is replaced, an existing matching
+    container is started, and the result is verified against Docker and
+    Envoy's admin state. Raises :class:`EnvoyError` unless the container is
+    running and Envoy reports ``LIVE`` within ``startup_timeout`` seconds
+    (``-1``: wait indefinitely).
+    """
+    client = _docker_client()
+    if client is None:
+        raise EnvoyError("docker is unavailable")
+
+    gateway = _network_gateway(client) or "host.docker.internal"
+    bootstrap = write_bootstrap(gateway, xds_port)
+    spec = desired_spec(
+        image, bootstrap.read_text(), xds_port, http_port, https_port,
+    )
+    _ensure_image(client, image)
+    _clean_temporaries(client)
+
+    container = _find(client)
+    if container is not None:
+        if _labels(container).get(SPEC_LABEL) != spec:
+            _remove(container, "configuration changed")
+            container = None
+        elif container.status in {"created", "dead", "removing"}:
+            # ``created``: a create (or run) was interrupted before start;
+            # nothing ran in it, so replacing it is safe and exact.
+            _remove(container, "never started or dead")
+            container = None
+    if container is None:
+        container = _create(
+            client, image, bootstrap, spec, http_port, https_port,
+        )
+        logger.info("created envoy container (id=%s)", container.short_id)
+    if container.status == "paused":
+        container.unpause()
+    container.reload()
+    if container.status != "running":
+        _start(container)
+
+    info = _wait_live(container, startup_timeout)
+    if info["state"] != "running" or not info["runtime_generation"]:
+        raise EnvoyError(
+            f"envoy container is {info['state']}, not running", info,
+        )
+    if info.get("envoy_state") != LIVE:
+        raise EnvoyError(
+            "envoy is running but not initialized "
+            f"(admin state {info.get('envoy_state') or 'unreachable'} after "
+            f"{startup_timeout:g}s); it has not received its xDS "
+            "configuration", info,
+        )
+    return info
 
 
 def envoy_status() -> Optional[dict]:
@@ -248,10 +429,16 @@ def envoy_status() -> Optional[dict]:
     if client is None:
         return None
     try:
-        c = client.containers.get(CONTAINER_NAME)
-        return _container_info(c)
-    except Exception:
+        container = _find(client)
+    except Exception as e:
+        return {"state": "error", "error": str(e)}
+    if container is None:
         return {"state": "not_running"}
+    info = _container_info(container)
+    info["envoy_state"] = (
+        admin_state(container) if info["state"] == "running" else None
+    )
+    return info
 
 
 def stop_envoy() -> None:

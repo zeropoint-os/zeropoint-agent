@@ -1,11 +1,29 @@
-"""IntelGpu — one Intel display device discovered from PCI and DRI state."""
+"""IntelGpu — one Intel display device and its i915 firmware.
 
-import subprocess
-from dataclasses import dataclass
-from typing import Optional
+Discovered from PCI and DRI state. Resolving it reports the device and
+converges its firmware: Debian ``firmware-misc-nonfree`` (``i915/`` DMC,
+GuC and HuC blobs) is installed when missing, the initramfs is refreshed
+(i915 loads early), and this boot's kernel log is checked for firmware i915
+failed to load for this PCI address. Success requires i915 bound to the
+device and no "wedged" GPU in this boot's log. Firmware that only a reboot
+can load yields PENDING_REBOOT; failures persisting after that reboot are
+errors. The node re-verifies on every Resolve.
+See :mod:`zeropoint_agent.nodes.hw._firmware`.
+"""
+
+from dataclasses import dataclass, field
+from typing import ClassVar, List, Optional
 
 from zeropoint_agent.hw_probe import GPU, HWProbe
-from zeropoint_agent.inode import INode, NodeResult, ResolveMode, friendly_name
+from zeropoint_agent.inode import INode, NodeResult, friendly_name
+from zeropoint_agent.nodes._process import run_bounded
+from zeropoint_agent.nodes.hw._firmware import (
+    DriverHost,
+    FirmwareSpec,
+    converge,
+    node_result,
+)
+from zeropoint_agent.nodes.hw._host_ops import DEFAULT_OPERATION_TIMEOUT
 
 
 @dataclass
@@ -18,6 +36,10 @@ class IntelGpuResult:
     driver: Optional[str] = None
     driver_version: Optional[str] = None
     memory_total: int = 0
+    packages: List[str] = field(default_factory=list)
+    firmware_failures: List[str] = field(default_factory=list)
+    firmware_ok: Optional[bool] = None
+    pending_reboot: bool = False
 
 
 @dataclass
@@ -27,6 +49,21 @@ class IntelGpu(INode[None, IntelGpuResult]):
     pci_address: str
     device_id: str
     name: str = ""
+    # Overall seconds for package, initramfs and GRUB work in one Resolve,
+    # including waiting for apt/dpkg or boot tools held by others (apt
+    # daily timers, earlier runs); -1 waits indefinitely.
+    operation_timeout: float = DEFAULT_OPERATION_TIMEOUT
+
+    PACKAGES: ClassVar[tuple] = ("firmware-misc-nonfree",)
+    DRIVER: ClassVar[str] = "i915"
+    # i915 gives up on the GPU when GuC/HuC/DMC are missing or broken.
+    FATAL: ClassVar[tuple] = (
+        r"declaring it wedged", r"GPU wedged", r"Failed to initialize GPU",
+    )
+    # Driver/firmware state lives on the host, not in the graph: re-verify
+    # it on every Resolve, including after an implementation upgrade.
+    refresh_on_resolve: ClassVar[bool] = True
+    host: ClassVar[DriverHost] = DriverHost()
 
     def _current(self) -> Optional[GPU]:
         return next(
@@ -39,16 +76,9 @@ class IntelGpu(INode[None, IntelGpuResult]):
 
     @property
     def resolved_name(self) -> str:
-        try:
-            result = subprocess.run(
-                ["lspci", "-s", self.pci_address],
-                capture_output=True,
-                text=True,
-                timeout=10,
-            )
-        except (FileNotFoundError, subprocess.TimeoutExpired):
-            result = None
-        if result is not None and result.returncode == 0:
+        # Own process group: a timeout kills the whole tree.
+        result = run_bounded(["lspci", "-s", self.pci_address], 10)
+        if result.returncode == 0:
             _, separator, description = result.stdout.strip().partition(": ")
             if separator and description:
                 return description
@@ -66,29 +96,31 @@ class IntelGpu(INode[None, IntelGpuResult]):
             memory_total=gpu.memory_total,
         )
 
-    def resolve(self, input: None, mode: ResolveMode) -> NodeResult[IntelGpuResult]:
-        if mode == ResolveMode.MOCK:
-            return NodeResult.success(IntelGpuResult(
-                stable_id=self.stable_id,
-                name=f"Intel GPU {self.device_id}",
-                device="/dev/dri/renderD128",
-                pci_address=self.pci_address,
-                device_id=self.device_id,
-                driver="i915",
-                driver_version="mock",
-            ))
+    def resolve(self, input: None) -> NodeResult[IntelGpuResult]:
         gpu = self._current()
         if gpu is None:
             return NodeResult.failed(f"Intel GPU not found: {self.stable_id}")
-        return NodeResult.success(self._result(gpu))
+        result = self._result(gpu)
+        address = gpu.pci_address or self.pci_address
+        outcome, status, error = converge(self.host, FirmwareSpec(
+            operation_timeout=self.operation_timeout,
+            key=f"IntelGpu:{self.stable_id}",
+            packages=self.PACKAGES,
+            subject=address,
+            firmware_prefixes=("i915/",),
+            initramfs=True,
+            expected_driver=self.DRIVER,
+            fatal_patterns=self.FATAL,
+            unsupported_hint=(
+                "i915 could not bring up this GPU; check the kernel log for "
+                "i915 errors."
+            ),
+        ), self.host.sys_path("bus/pci/devices", address))
+        result.packages = status.packages
+        result.firmware_failures = status.firmware_failures
+        result.firmware_ok = status.firmware_ok
+        result.pending_reboot = status.pending_reboot
+        return node_result(outcome, result, error)
 
-    def verify(self, mode: ResolveMode) -> NodeResult[IntelGpuResult]:
-        if mode == ResolveMode.MOCK:
-            return self.resolve(None, mode)
-        gpu = self._current()
-        if gpu is None:
-            return NodeResult()
-        return NodeResult.success(self._result(gpu))
-
-    def remove(self, mode: ResolveMode) -> NodeResult[IntelGpuResult]:
+    def remove(self, input: None) -> NodeResult[IntelGpuResult]:
         return NodeResult.success()

@@ -1,7 +1,9 @@
-"""xDS cache — stateful sink for per-Service slices.
+"""xDS cache — stateful sink for per-Exposure route slices.
 
-Each `Service.resolve()` writes its slice into this cache via
-`set(id, ResolvedEndpoint)` or `clear(id)`. The cache supports
+Each `Exposure.resolve()` writes its slice into this cache via
+`set(exposure_id, ResolvedEndpoint)`; `Exposure.remove()` calls
+`clear(exposure_id)`. Entries are keyed by the owning node id so ownership
+is unambiguous and an edited Exposure replaces its previous route. The cache supports
 begin/commit semantics so a resolve cycle can atomically rebuild
 the cache without flashing an empty snapshot mid-cycle:
 
@@ -10,10 +12,14 @@ the cache without flashing an empty snapshot mid-cycle:
   cache.commit()          # atomic swap staging -> live; flush
 
 After commit the flush task ships a fresh Snapshot to connected
-Envoys and reconciles mDNS in lockstep. Services that didn't write
-during the cycle (deleted, errored, no child Endpoint) are simply
-absent from staging and therefore dropped on commit. The graph IS
-the source of truth; the cache is just the last resolve's output.
+Envoys and reconciles mDNS in lockstep. Owners that didn't write
+during the cycle are simply absent from staging and therefore dropped
+on commit.
+
+Writes may come from the Resolve worker thread; they wake the flush loop
+thread-safely so revocations are republished without waiting a full
+interval. The cache is in-memory only; see `xds.rehydrate` for restoring
+routes from the persisted applied graph at startup.
 
 Outside a begin/commit pair, set/clear write directly to live state
 (useful for tests and ad-hoc updates).
@@ -36,7 +42,7 @@ logger = logging.getLogger(__name__)
 class XdsCache:
     """In-memory cache of {id: ResolvedEndpoint} feeding the ADS server.
 
-    `id` is a stable key chosen by the writer (typically the Service
+    `id` is a stable key chosen by the writer (the owning Exposure
     node's graph id). The cache has two states:
 
       - **live**:    what's currently pushed to Envoy
@@ -57,6 +63,7 @@ class XdsCache:
         self._stopping = False
         self._flush_interval = flush_interval_sec
         self._last_http_names: set[str] = set()
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
 
     # --- resolve-cycle scope ---------------------------------------------
 
@@ -128,8 +135,17 @@ class XdsCache:
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
+            loop = None
+        if loop is not None:
+            loop.create_task(self._notify())
             return
-        loop.create_task(self._notify())
+        owner = self._loop
+        if owner is not None and not owner.is_closed():
+            try:
+                owner.call_soon_threadsafe(
+                    lambda: owner.create_task(self._notify()))
+            except RuntimeError:
+                pass
 
     async def _notify(self) -> None:
         async with self._cond:
@@ -139,6 +155,9 @@ class XdsCache:
         if self._task is not None:
             return
         self._stopping = False
+        self._loop = asyncio.get_running_loop()
+        # Push the live state once at startup, even when it is empty.
+        self._dirty = True
         self._task = asyncio.create_task(self._flush_loop())
         logger.info("xDS cache flush loop started (interval=%.1fs)",
                     self._flush_interval)
@@ -171,7 +190,15 @@ class XdsCache:
 
     async def _flush_once(self) -> None:
         entries = list(self._live.values())
-        tailnet_routes = list(self._tailnet_routes.values())
+        endpoint_ids = {ep.id for ep in entries if ep.protocol == "http"}
+        tailnet_routes = []
+        for route in list(self._tailnet_routes.values()):
+            if route.endpoint_id in endpoint_ids:
+                tailnet_routes.append(route)
+            else:
+                # Its Exposure is gone or failed: never ship a dangling route.
+                logger.info("withholding tailnet route %s: endpoint %s absent",
+                            route.id, route.endpoint_id)
         version = self._ads.next_version()
         snapshot = build_snapshot(version, entries, tailnet_routes)
         try:

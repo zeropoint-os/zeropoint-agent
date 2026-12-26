@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, ClassVar, Optional
 
-from zeropoint_agent.inode import INode, NodeResult, ResolveMode, readonly
+from zeropoint_agent.inode import INode, NodeResult, readonly
 from zeropoint_agent.nodes.system.envoy import SystemEnvoyResult
 from zeropoint_agent.nodes.user.exposure import Exposure, canonical_local_hostname
 from zeropoint_agent.nodes.user.service import Service
@@ -118,26 +118,8 @@ class SystemTailscale(INode[Any, SystemTailscaleResult]):
             "runtime_generation": result.runtime_generation,
         }
 
-    def resolve(self, input: Any, mode: ResolveMode) -> NodeResult[SystemTailscaleResult]:
+    def resolve(self, input: Any) -> NodeResult[SystemTailscaleResult]:
         machine_name = str(getattr(self.dag, "machine_name", ""))
-        if mode == ResolveMode.MOCK:
-            return NodeResult.success(SystemTailscaleResult(
-                state="mock",
-                image=self.image,
-                image_version=manager.IMAGE_VERSION,
-                container_id="mock-tailscale",
-                envoy_generation="mock-generation",
-                authenticated=True,
-                backend_state="Running",
-                tailnet="example",
-                magic_dns_suffix="example.ts.net",
-                node_dns_name=f"{machine_name}.example.ts.net",
-                primary_user_login="owner@example.com",
-                allowed_users=normalize_user_logins(self.allowed_users or []),
-                health="healthy",
-            ))
-        if mode == ResolveMode.DRY_RUN:
-            return NodeResult.success(self._result(manager.runtime_status()))
         envoy = self._envoy_output(input)
         if envoy is None:
             return NodeResult.failed("system/tailscale requires resolved system/envoy")
@@ -150,14 +132,7 @@ class SystemTailscale(INode[Any, SystemTailscaleResult]):
             return NodeResult.failed(result.error or "Tailscale runtime unavailable", result)
         return NodeResult.success(result)
 
-    def verify(self, mode: ResolveMode) -> NodeResult[SystemTailscaleResult]:
-        if mode == ResolveMode.MOCK:
-            return self.resolve(None, mode)
-        return NodeResult.pending_reboot(self._result(manager.runtime_status()))
-
-    def remove(self, mode: ResolveMode) -> NodeResult[SystemTailscaleResult]:
-        if mode != ResolveMode.LIVE:
-            return NodeResult.success()
+    def remove(self, input: Any) -> NodeResult[SystemTailscaleResult]:
         outcome = manager.remove_runtime()
         if outcome.get("ok"):
             return NodeResult.success()
@@ -189,25 +164,30 @@ class TailnetExposure(INode[Any, TailnetExposureResult]):
     denied_users: list[str] | None = None
 
     def _parents(self) -> tuple[Optional[Exposure], Optional[SystemTailscale], str]:
+        """Return the parent Exposure, the Tailscale root and the Exposure id.
+
+        Local routes are keyed by the owning Exposure's node id, so the
+        private route references that id as its endpoint.
+        """
         if self.dag is None or not self.id:
             return None, None, ""
         exposure = None
         root = None
-        service_id = ""
+        exposure_id = ""
         for parent_id in self.dag.get(self.id).parents:
             entry = self.dag.nodes.get(parent_id)
             if entry is None:
                 continue
             if isinstance(entry.node, Exposure):
-                exposure = entry.node
-                for candidate in entry.parents:
-                    candidate_entry = self.dag.nodes.get(candidate)
-                    if candidate_entry is not None and isinstance(candidate_entry.node, Service):
-                        service_id = candidate
-                        break
+                if any(
+                    isinstance(getattr(self.dag.nodes.get(candidate), "node", None), Service)
+                    for candidate in entry.parents
+                ):
+                    exposure = entry.node
+                    exposure_id = parent_id
             elif isinstance(entry.node, SystemTailscale):
                 root = entry.node
-        return exposure, root, service_id
+        return exposure, root, exposure_id
 
     @staticmethod
     def _root_output(input: Any) -> Optional[SystemTailscaleResult]:
@@ -247,40 +227,54 @@ class TailnetExposure(INode[Any, TailnetExposureResult]):
             error=error,
         )
 
+    def _route(self, exposure_id: str, allowed_users: list[str]) -> TailnetRoute:
+        return TailnetRoute(
+            id=self.id,
+            endpoint_id=exposure_id,
+            path_prefix=manager.private_route_prefix(self.https_port),
+            allowed_users=tuple(allowed_users),
+        )
+
     def _sync_private_route(
         self,
-        service_id: str,
+        exposure_id: str,
         root: SystemTailscaleResult,
     ) -> None:
         cache = getattr(self.dag, "xds_cache", None)
         if cache is not None:
-            cache.set_tailnet_route(
-                self.id,
-                TailnetRoute(
-                    id=self.id,
-                    endpoint_id=service_id,
-                    path_prefix=manager.private_route_prefix(self.https_port),
-                    allowed_users=tuple(effective_allowed_users(
-                        root.primary_user_login,
-                        root.allowed_users or [],
-                        self.allowed_users or [],
-                        self.denied_users or [],
-                    )),
+            cache.set_tailnet_route(self.id, self._route(
+                exposure_id,
+                effective_allowed_users(
+                    root.primary_user_login,
+                    root.allowed_users or [],
+                    self.allowed_users or [],
+                    self.denied_users or [],
                 ),
-            )
+            ))
 
-    def resolve(self, input: Any, mode: ResolveMode) -> NodeResult[TailnetExposureResult]:
-        exposure, root_node, service_id = self._parents()
+    def republish_xds(self, cache: Any, output: Any, parents: Any = ()) -> bool:
+        """Restore the private route from the persisted applied output."""
+        users = (
+            output.get("effective_allowed_users") if isinstance(output, dict)
+            else getattr(output, "effective_allowed_users", None)
+        )
+        exposure_id = next(
+            (parent for parent in parents if parent != SYSTEM_TAILSCALE_NODE_ID),
+            "",
+        )
+        if not self.id or not exposure_id or users is None:
+            return False
+        cache.set_tailnet_route(self.id, self._route(exposure_id, list(users)))
+        return True
+
+    def resolve(self, input: Any) -> NodeResult[TailnetExposureResult]:
+        exposure, root_node, exposure_id = self._parents()
         root = self._root_output(input)
-        if exposure is None or root_node is None or not service_id or root is None:
+        if exposure is None or root_node is None or not exposure_id or root is None:
             return NodeResult.failed(
                 "Tailnet Exposure requires a resolved local Exposure and system/tailscale"
             )
-        self._sync_private_route(service_id, root)
-        if mode == ResolveMode.MOCK:
-            return NodeResult.success(self._output(root, status="published", healthy=True))
-        if mode == ResolveMode.DRY_RUN:
-            return NodeResult.success(self._output(root, status="dry_run", healthy=False))
+        self._sync_private_route(exposure_id, root)
         if not root.authenticated:
             return NodeResult.failed("Tailscale device authentication is required")
         published = manager.publish_port(self.https_port)
@@ -292,19 +286,10 @@ class TailnetExposure(INode[Any, TailnetExposureResult]):
         )
         return NodeResult.success(output) if published.get("ok") else NodeResult.failed(output.error, output)
 
-    def verify(self, mode: ResolveMode) -> NodeResult[TailnetExposureResult]:
-        return NodeResult.pending_reboot(TailnetExposureResult(
-            slug=self.slug,
-            node_hostname="",
-            https_port=self.https_port,
-        ))
-
-    def remove(self, mode: ResolveMode) -> NodeResult[TailnetExposureResult]:
+    def remove(self, input: Any) -> NodeResult[TailnetExposureResult]:
         cache = getattr(self.dag, "xds_cache", None) if self.dag is not None else None
         if cache is not None and self.id:
             cache.clear_tailnet_route(self.id)
-        if mode != ResolveMode.LIVE:
-            return NodeResult.success()
         outcome = manager.remove_port(self.https_port)
         if outcome.get("ok"):
             return NodeResult.success()

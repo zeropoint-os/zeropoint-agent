@@ -1,18 +1,25 @@
-"""ShellScript — run cancellable commands as durable DAG jobs."""
+"""ShellScript — idempotently run a command until its verify command passes."""
 
 from __future__ import annotations
 
 import logging
 import os
-import re
-import subprocess
 from dataclasses import dataclass, field
-from typing import Any, Dict, Optional
+from typing import Dict, Optional
 
-from zeropoint_agent.inode import INode, NodeResult, ResolveMode, SystemdUnit
+from zeropoint_agent.inode import INode, NodeResult
+from zeropoint_agent.nodes._process import (
+    BoundedResult,
+    run_bounded,
+    subprocess_timeout,
+)
 from zeropoint_agent.nodes._systemd import MARKER_DIR
 
 logger = logging.getLogger(__name__)
+
+SHELL = "/bin/sh"
+# ``sh`` exit codes for a command it could not find or execute.
+_NOT_RUNNABLE = {126: "is not executable", 127: "was not found"}
 
 
 @dataclass
@@ -25,18 +32,20 @@ class ShellScriptResult:
     verified: bool = False
 
 
-def _safe_name(command: str) -> str:
-    name = command.split("/")[-1].split()[0]
-    return re.sub(r"[^a-zA-Z0-9-]", "-", name)
-
-
-def _environment(extra: Dict[str, str]) -> Optional[Dict[str, str]]:
-    return {**os.environ, **extra} if extra else None
-
-
 @dataclass
 class ShellScript(INode[None, ShellScriptResult]):
-    """Run and verify a command, durably in LIVE mode."""
+    """Run a command unless its verify command already passes.
+
+    ``verify_cmd`` exiting 0 means converged; any other exit means the
+    command must run. A verification that times out or cannot run (shell or
+    command missing) is an error and the command is not run.
+
+    Both commands run as ``/bin/sh -c`` in their own process group, bounded
+    by ``timeout`` seconds (``-1``: no limit); on timeout the whole process
+    tree is killed. If the command succeeds but verification still fails,
+    the node reports PENDING_REBOOT; the Resolve re-runs it after the machine
+    restarts.
+    """
 
     exec_cmd: str = ""
     verify_cmd: str = "/bin/true"
@@ -49,19 +58,14 @@ class ShellScript(INode[None, ShellScriptResult]):
         if not self.description:
             self.description = self.exec_cmd
 
-    def _run(self, command: str) -> subprocess.CompletedProcess:
-        return subprocess.run(
-            command,
-            shell=True,
-            capture_output=True,
-            text=True,
-            timeout=self.timeout,
-            env=_environment(self.env),
+    def _run(self, command: str) -> BoundedResult:
+        return run_bounded(
+            [SHELL, "-c", command], self.timeout, self.env or None,
         )
 
     def _result(
         self,
-        process: subprocess.CompletedProcess,
+        process: BoundedResult,
         *,
         verified: bool = False,
     ) -> ShellScriptResult:
@@ -74,16 +78,46 @@ class ShellScript(INode[None, ShellScriptResult]):
             verified=verified,
         )
 
-    def resolve(self, input, mode: ResolveMode) -> NodeResult[ShellScriptResult]:
-        if mode == ResolveMode.MOCK:
-            return NodeResult.success(ShellScriptResult(
-                exec_cmd=self.exec_cmd,
-                verify_cmd=self.verify_cmd,
-                exit_code=0,
-                verified=True,
-            ))
+    def _unrunnable(self, process: BoundedResult, what: str) -> Optional[str]:
+        """Why ``process`` produced no usable answer, or None."""
+        if process.timed_out:
+            return (
+                f"{what} timed out after {self.timeout}s; its process tree "
+                "was terminated. Retrying is safe."
+            )
+        if process.not_found:
+            return f"{what} could not run: {SHELL} not found"
+        reason = _NOT_RUNNABLE.get(process.returncode)
+        if reason:
+            return (
+                f"{what} could not run: command {reason} "
+                f"(exit {process.returncode}): {process.stderr[-500:]}"
+            )
+        return None
+
+    def resolve(self, input) -> NodeResult[ShellScriptResult]:
+        try:
+            subprocess_timeout(self.timeout)
+        except ValueError as error:
+            return NodeResult.failed(str(error))
+        if not self.exec_cmd.strip():
+            return NodeResult.failed("exec_cmd is empty")
+
+        check = self._run(self.verify_cmd)
+        error = self._unrunnable(check, "verify command")
+        if error:
+            # Convergence is unknown: running the command blindly is unsafe.
+            return NodeResult.failed(
+                f"{error}; exec command not run", self._result(check),
+            )
+        if check.returncode == 0:
+            return NodeResult.success(self._result(check, verified=True))
+
         process = self._run(self.exec_cmd)
         result = self._result(process)
+        error = self._unrunnable(process, "exec command")
+        if error:
+            return NodeResult.failed(error, result)
         if process.returncode != 0:
             return NodeResult.failed(
                 f"Command failed (exit {process.returncode}): {result.stderr}",
@@ -94,46 +128,16 @@ class ShellScript(INode[None, ShellScriptResult]):
             os.makedirs(os.path.dirname(marker_path), exist_ok=True)
             with open(marker_path, "w", encoding="utf-8"):
                 pass
-        verification = self._run(self.verify_cmd)
-        result.verified = verification.returncode == 0
+        check = self._run(self.verify_cmd)
+        error = self._unrunnable(check, "verify command")
+        if error:
+            return NodeResult.failed(
+                f"exec command succeeded but {error}", result,
+            )
+        result.verified = check.returncode == 0
         if result.verified:
             return NodeResult.success(result)
-        return (
-            NodeResult.pending_reboot(result)
-            .add_unit(SystemdUnit(
-                name=f"zeropoint-{_safe_name(self.exec_cmd)}",
-                description=f"ZeroPoint: {self.description}",
-                exec_start=self.verify_cmd,
-                timeout_sec=self.timeout,
-                condition_path_not_exists=(
-                    f"{MARKER_DIR}/.zeropoint-{_safe_name(self.exec_cmd)}"
-                ),
-            ))
-        )
+        return NodeResult.pending_reboot(result)
 
-    def verify(self, mode: ResolveMode) -> NodeResult[ShellScriptResult]:
-        if mode == ResolveMode.MOCK:
-            return NodeResult.success(ShellScriptResult(
-                exec_cmd=self.exec_cmd,
-                verify_cmd=self.verify_cmd,
-                verified=True,
-            ))
-        try:
-            process = self._run(self.verify_cmd)
-            result = self._result(
-                process,
-                verified=process.returncode == 0,
-            )
-            return (
-                NodeResult.success(result)
-                if result.verified
-                else NodeResult.pending_reboot(result)
-            )
-        except Exception as error:
-            return NodeResult.failed(str(error), ShellScriptResult(
-                exec_cmd=self.exec_cmd,
-                verify_cmd=self.verify_cmd,
-            ))
-
-    def remove(self, mode: ResolveMode) -> NodeResult[ShellScriptResult]:
+    def remove(self, input) -> NodeResult[ShellScriptResult]:
         return NodeResult.success()

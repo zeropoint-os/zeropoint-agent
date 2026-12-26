@@ -29,6 +29,8 @@ class Partition:
     label: Optional[str] = None
     partuuid: Optional[str] = None
     parttype: Optional[str] = None
+    # GPT partition name (distinct from the filesystem ``label``).
+    partlabel: Optional[str] = None
     mountpoints: List[str] = field(default_factory=list)
     mount_options: Dict[str, str] = field(default_factory=dict)
     is_root: bool = False
@@ -92,7 +94,7 @@ class HWProbe:
                 [
                     "lsblk", "-J", "-b", "-o",
                     "NAME,PATH,SIZE,TYPE,FSTYPE,UUID,LABEL,PARTUUID,"
-                    "PARTTYPE,MOUNTPOINTS,LOG-SEC,RO,RM,VENDOR,MODEL,SERIAL",
+                    "PARTTYPE,PARTLABEL,MOUNTPOINTS,LOG-SEC,RO,RM,VENDOR,MODEL,SERIAL",
                 ],
                 capture_output=True,
                 text=True,
@@ -156,6 +158,7 @@ class HWProbe:
                             label=child.get("label") or None,
                             partuuid=child.get("partuuid") or None,
                             parttype=child.get("parttype") or None,
+                            partlabel=child.get("partlabel") or None,
                             holders=HWProbe._holders(child["name"]),
                         )
                         partition.flags = sorted(

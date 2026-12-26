@@ -190,8 +190,13 @@ class GraphStore(ABC):
         diff: Dict[str, Any],
         commands: List[Dict[str, Any]],
         dependencies: List[tuple[str, str]],
-    ) -> None:
-        pass
+    ) -> bool:
+        """Reconcile the active plan to exactly ``commands``.
+
+        Returns ``False`` when a ``running`` command would change; that row
+        is left alone and the target revision is not advanced, so the plan
+        is refreshed again once the command finishes.
+        """
 
     @abstractmethod
     def update_resolve_status(

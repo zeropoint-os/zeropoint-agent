@@ -7,43 +7,87 @@ import tempfile
 import time
 import unittest
 from contextlib import contextmanager
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
+from fake_runner import GraphOnlyRunner
+from test_reboot import FakeSystemd
+from zeropoint_agent.handlers import resolve as resolve_handlers
+from zeropoint_agent.handlers import NODE_REGISTRY
+from zeropoint_agent.inode import NodeResult
+from zeropoint_agent.nodes.system.reboot import Reboot
 from zeropoint_agent.server import create_app
 
 
 _ACTIVE = {
     "queued",
     "running",
-    "waiting",
     "pause_requested",
     "cancel_requested",
 }
 
 
+class FakeHostRunner(GraphOnlyRunner):
+    """GraphOnlyRunner whose Reboot stays pending until marked complete."""
+
+    def __init__(self, needs_reboot=()) -> None:
+        self.reboot_completed = False
+        # Nodes (like driver nodes) that converge only after a reboot.
+        self.needs_reboot = set(needs_reboot)
+        self.calls = []
+
+    def resolve(self, node, input):
+        self.calls.append(node.id)
+        if isinstance(node, Reboot) and node.request_id:
+            if not self.reboot_completed:
+                return NodeResult.pending_reboot()
+        if node.id in self.needs_reboot and not self.reboot_completed:
+            return NodeResult.pending_reboot()
+        return super().resolve(node, input)
+
+
+class BootRunner(GraphOnlyRunner):
+    """Runs the real Reboot node (fake systemd/boot ID); hardware nodes
+    converge only once the boot ID differs from the first boot."""
+
+    def __init__(self, systemd, needs_reboot=()) -> None:
+        self.systemd = systemd
+        self.first_boot = systemd.boot
+        self.needs_reboot = set(needs_reboot)
+        self.calls = []
+
+    def resolve(self, node, input):
+        self.calls.append(node.id)
+        if isinstance(node, Reboot):
+            return node.resolve(input)
+        if node.id in self.needs_reboot and \
+                self.systemd.boot == self.first_boot:
+            return NodeResult.pending_reboot()
+        return super().resolve(node, input)
+
+
 class ServerSQLiteTests(unittest.TestCase):
     @contextmanager
-    def client(self, *, seed: bool = False):
+    def client(self, *, seed: bool = False, runner=None):
         with tempfile.TemporaryDirectory() as root:
             previous = {
                 key: os.environ.get(key)
                 for key in (
                     "ZEROPOINT_ROOT_PATH",
-                    "ZEROPOINT_MODE",
                     "ZEROPOINT_MDNS_ADVERTISE",
                     "ZEROPOINT_SEED_ROOTS",
                 )
             }
             os.environ["ZEROPOINT_ROOT_PATH"] = root
-            os.environ["ZEROPOINT_MODE"] = "mock"
             os.environ["ZEROPOINT_MDNS_ADVERTISE"] = "0"
             if seed:
                 os.environ["ZEROPOINT_SEED_ROOTS"] = "1"
             else:
                 os.environ.pop("ZEROPOINT_SEED_ROOTS", None)
             try:
-                with TestClient(create_app()) as client:
+                app = create_app(node_runner=runner or FakeHostRunner())
+                with TestClient(app) as client:
                     yield client
             finally:
                 for key, value in previous.items():
@@ -73,6 +117,71 @@ class ServerSQLiteTests(unittest.TestCase):
         })
         if response.status_code != 200:
             raise AssertionError(response.text)
+
+    def test_managed_filesystem_creation_requires_confirmation(self):
+        spec = {
+            "id": "data", "type": "ext4", "config": {}, "parents": [],
+            "perms": "rwd",
+        }
+        with self.client() as client:
+            missing = client.post("/api/graph/nodes", json=spec)
+            self.assertEqual(missing.status_code, 422, missing.text)
+            self.assertIn("confirm", missing.text)
+            self.assertEqual(
+                client.get("/api/graph/nodes/data").status_code, 404,
+            )
+
+            created = client.post(
+                "/api/graph/nodes", json={**spec, "confirm": True},
+            )
+            self.assertEqual(created.status_code, 200, created.text)
+
+            retarget = client.put("/api/graph/nodes/data", json={
+                "type": "ext4", "parents": ["elsewhere"],
+            })
+            self.assertEqual(retarget.status_code, 400, retarget.text)
+            self.assertIn("confirm", retarget.text)
+
+            label = client.put("/api/graph/nodes/data", json={
+                "type": "ext4", "config": {"label": "data"},
+            })
+            self.assertEqual(label.status_code, 200, label.text)
+
+            plain = client.post("/api/graph/nodes", json={
+                "id": "v", "type": "var", "config": {"name": "v"},
+                "confirm": True,
+            })
+            self.assertEqual(plain.status_code, 422, plain.text)
+            self.assertIn("confirm", plain.text)
+
+    def test_creation_confirmation_is_a_schema_field_constrained_to_true(self):
+        spec = create_app().openapi()
+        schemas = spec["components"]["schemas"]
+        # Follow the create body the same way the WebUI does.
+        body = spec["paths"]["/api/graph/nodes"]["post"]["requestBody"]
+        ref = body["content"]["application/json"]["schema"]["$ref"]
+        while "$ref" in schemas[ref.rsplit("/", 1)[-1]]:
+            ref = schemas[ref.rsplit("/", 1)[-1]]["$ref"]
+        mapping = schemas[ref.rsplit("/", 1)[-1]]["discriminator"]["mapping"]
+        confirmed = {
+            short for short, cls in NODE_REGISTRY.items()
+            if getattr(cls, "creation_confirmation", None)
+        }
+        self.assertEqual(confirmed, {"ext4", "xfs", "btrfs", "fat"})
+        for short, ref in mapping.items():
+            request = schemas[ref.rsplit("/", 1)[-1]]
+            with self.subTest(short):
+                if short not in confirmed:
+                    self.assertNotIn("confirm", request["properties"])
+                    continue
+                self.assertEqual(request["properties"]["confirm"], {
+                    "const": True,
+                    "type": "boolean",
+                    "title": "Confirm",
+                    "description":
+                        NODE_REGISTRY[short].creation_confirmation,
+                })
+                self.assertIn("confirm", request["required"])
 
     def test_public_api_is_graph_and_current_resolve_only(self):
         paths = set(create_app().openapi()["paths"])
@@ -524,18 +633,147 @@ class ServerSQLiteTests(unittest.TestCase):
             self.assertIsNone(plain["friendly_name_property"])
             self.assertIsNone(plain["friendly_name"])
 
-    def test_reboot_is_top_level_and_uses_current_resolve(self):
-        with self.client(seed=True) as client:
+    def test_reboot_blocks_resolve_until_recovery_after_reboot(self):
+        runner = FakeHostRunner()
+        with self.client(seed=True, runner=runner) as client:
             response = client.post("/api/reboot")
             self.assertEqual(response.status_code, 200, response.text)
+            waiting = self.wait_for_resolve(client)
+            self.assertEqual(waiting["status"], "waiting")
+            self.assertTrue(waiting["needs_reboot"])
+            reboot = next(
+                node for node in waiting["nodes"]
+                if node["id"] == "system/reboot"
+            )
+            self.assertEqual(reboot["status"], "waiting")
+            self.assertEqual(reboot["node_status"], "pending_reboot")
+            self.assertEqual(
+                client.post("/api/graph/resolve").status_code,
+                409,
+            )
+
+            # The agent restarts after the reboot and resumes the Resolve.
+            runner.reboot_completed = True
+            client.app.state.resolve_engine.recover()
             completed = self.wait_for_resolve(client)
             self.assertEqual(completed["status"], "succeeded")
             reboot = next(
                 node for node in completed["nodes"]
                 if node["id"] == "system/reboot"
             )
-            self.assertEqual(reboot["node_status"], "pending_reboot")
+            self.assertEqual(reboot["status"], "succeeded")
 
+
+    def test_reboot_extends_an_active_waiting_resolve(self):
+        """Physical finding: hardware PENDING_REBOOT parked the Resolve and
+        POST /api/reboot returned 409 "resolve already active".
+
+        The real Reboot node runs against a fake systemd and boot ID, so the
+        same Resolve only completes once the boot ID has changed.
+        """
+        systemd = FakeSystemd()
+        runner = BootRunner(systemd, needs_reboot={"gpu", "wifi"})
+        with patch.object(Reboot, "host", systemd), \
+                patch.object(resolve_handlers, "current_boot_id",
+                             lambda: systemd.boot), \
+                self.client(seed=True, runner=runner) as client:
+            self.create_namespace(client, "gpu")
+            self.create_namespace(client, "wifi")
+            started = client.post("/api/graph/resolve")
+            self.assertEqual(started.status_code, 202, started.text)
+            waiting = self.wait_for_resolve(client)
+            self.assertEqual(waiting["status"], "waiting")
+            store = client.app.state.store
+            engine = client.app.state.resolve_engine
+            resolve_id = store.get_current_resolve()["id"]
+            runner.calls.clear()
+
+            response = client.post("/api/reboot")
+            self.assertEqual(response.status_code, 200, response.text)
+            extended = self.wait_for_resolve(client)
+            self.assertEqual(extended["status"], "waiting")
+            nodes = {node["id"]: node for node in extended["nodes"]}
+            # One reboot command was added and ran despite waiting siblings,
+            # which were neither re-run nor marked succeeded.
+            self.assertEqual(runner.calls, ["system/reboot"])
+            self.assertEqual(nodes["system/reboot"]["status"], "waiting")
+            self.assertEqual(nodes["system/reboot"]["node_status"],
+                             "pending_reboot")
+            for hardware in ("gpu", "wifi"):
+                self.assertEqual(nodes[hardware]["status"], "waiting")
+            reboot = client.app.state.dag.get("system/reboot").node
+            self.assertEqual(reboot.requested_boot_id, "boot-1")
+            self.assertEqual(len(systemd.ran("systemd-run")), 1)
+            self.assertEqual(store.get_current_resolve()["id"], resolve_id)
+            self.assertEqual(self.resolve_count(store), 1)
+
+            # A repeated request in the same boot keeps the pending request
+            # and schedules nothing new.
+            runner.calls.clear()
+            repeat = client.post("/api/reboot")
+            self.assertEqual(repeat.status_code, 200, repeat.text)
+            self.assertEqual(self.wait_for_resolve(client)["status"],
+                             "waiting")
+            self.assertEqual(runner.calls, [])
+            self.assertEqual(client.app.state.dag.get(
+                "system/reboot").node.request_id, reboot.request_id)
+            self.assertEqual(len(systemd.ran("systemd-run")), 1)
+
+            # An agent restart in the *same* boot must not succeed: the boot
+            # ID has not changed, so every command stays waiting.
+            runner.calls.clear()
+            engine.recover()
+            same_boot = self.wait_for_resolve(client)
+            self.assertEqual(same_boot["status"], "waiting")
+            self.assertEqual(
+                {n["id"]: n["status"] for n in same_boot["nodes"]
+                 if n["id"] in ("system/reboot", "gpu", "wifi")},
+                {"system/reboot": "waiting", "gpu": "waiting",
+                 "wifi": "waiting"},
+            )
+            self.assertEqual(len(systemd.ran("systemd-run")), 1)
+
+            # The machine reboots: new boot ID, then the agent recovers the
+            # same Resolve, which re-verifies every waiting command.
+            systemd.fire(reboot.unit_name())
+            self.assertTrue(systemd.reboot_job)
+            systemd.booted("boot-2")
+            runner.calls.clear()
+            engine.recover()
+            completed = self.wait_for_resolve(client)
+            self.assertEqual(completed["status"], "succeeded", completed)
+            self.assertEqual(sorted(runner.calls),
+                             ["gpu", "system/reboot", "wifi"])
+            entry = client.app.state.dag.get("system/reboot")
+            self.assertEqual(entry.output.requested_boot_id, "boot-1")
+            self.assertEqual(entry.output.current_boot_id, "boot-2")
+            self.assertEqual(store.get_latest_resolve()["id"], resolve_id)
+            self.assertEqual(self.resolve_count(store), 1)
+
+    @staticmethod
+    def resolve_count(store):
+        return store._conn.execute(
+            "SELECT COUNT(*) FROM resolves").fetchone()[0]
+
+    def test_reboot_conflicts_with_a_paused_resolve(self):
+        runner = FakeHostRunner(needs_reboot={"gpu"})
+        with self.client(seed=True, runner=runner) as client:
+            self.create_namespace(client, "gpu")
+            client.post("/api/graph/resolve")
+            self.assertEqual(self.wait_for_resolve(client)["status"],
+                             "waiting")
+            client.post("/api/graph/resolve/pause")
+            for _ in range(200):
+                if client.get("/api/graph/resolve").json()["status"] == \
+                        "paused":
+                    break
+                time.sleep(0.01)
+            response = client.post("/api/reboot")
+            self.assertEqual(response.status_code, 409)
+            self.assertIn("is paused", response.text)
+            # The seeded Reboot node was not given a request.
+            self.assertEqual(client.app.state.dag.get(
+                "system/reboot").node.request_id, "")
 
 if __name__ == "__main__":
     unittest.main()

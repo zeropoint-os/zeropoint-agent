@@ -1,10 +1,23 @@
 """AmdGpu — detects AMD GPU and ROCm driver status."""
 
-import subprocess
 from dataclasses import dataclass
 from typing import Optional
 
-from zeropoint_agent.inode import INode, ResolveMode, NodeResult
+from zeropoint_agent.inode import INode, NodeResult
+from zeropoint_agent.nodes._process import run_bounded
+
+PROBE_TIMEOUT = 5
+PROBE_GRACE = 1.0
+
+
+def _probe(command, require_success: bool = False) -> Optional[str]:
+    """stdout of a bounded probe; None when missing or timed out."""
+    result = run_bounded(command, PROBE_TIMEOUT, grace=PROBE_GRACE)
+    if result.timed_out or result.not_found:
+        return None
+    if require_success and result.returncode != 0:
+        return None
+    return result.stdout
 
 
 @dataclass
@@ -15,52 +28,31 @@ class AmdGpuResult:
 
 
 def _detect() -> bool:
-    try:
-        out = subprocess.run(["lspci"], capture_output=True, text=True, timeout=5)
-        return "AMD" in out.stdout and ("VGA" in out.stdout or "Display" in out.stdout)
-    except Exception:
-        return False
+    out = _probe(["lspci"])
+    return out is not None and "AMD" in out and ("VGA" in out or "Display" in out)
 
 
 def _driver_ok() -> bool:
-    try:
-        return subprocess.run(["rocm-smi"], capture_output=True, timeout=5).returncode == 0
-    except Exception:
-        return False
+    return _probe(["rocm-smi"], require_success=True) is not None
 
 
 def _version() -> Optional[str]:
-    try:
-        out = subprocess.run(["rocm-smi", "--showdriverversion"],
-                             capture_output=True, text=True, timeout=5)
-        for line in out.stdout.split("\n"):
-            if "Driver" in line and ":" in line:
-                return line.split(":")[-1].strip()
-    except Exception:
-        pass
+    out = _probe(["rocm-smi", "--showdriverversion"])
+    for line in (out or "").split("\n"):
+        if "Driver" in line and ":" in line:
+            return line.split(":")[-1].strip()
     return None
 
 
 @dataclass
 class AmdGpu(INode[None, AmdGpuResult]):
 
-    def resolve(self, input: None, mode: ResolveMode) -> NodeResult[AmdGpuResult]:
-        if mode == ResolveMode.MOCK:
-            return NodeResult.success(AmdGpuResult(True, True, "mock"))
+    def resolve(self, input: None) -> NodeResult[AmdGpuResult]:
         if not _detect():
             return NodeResult.skipped("No AMD GPU")
         if _driver_ok():
             return NodeResult.success_skip(AmdGpuResult(True, True, _version()))
         return NodeResult.success(AmdGpuResult(True, False))
 
-    def verify(self, mode: ResolveMode) -> NodeResult[AmdGpuResult]:
-        if mode == ResolveMode.MOCK:
-            return NodeResult.success(AmdGpuResult(True, True, "mock"))
-        if not _detect():
-            return NodeResult.skipped("No AMD GPU")
-        if _driver_ok():
-            return NodeResult.success_skip(AmdGpuResult(True, True, _version()))
-        return NodeResult.pending_reboot(AmdGpuResult(True, False))
-
-    def remove(self, mode: ResolveMode) -> NodeResult[AmdGpuResult]:
+    def remove(self, input: None) -> NodeResult[AmdGpuResult]:
         return NodeResult.success()

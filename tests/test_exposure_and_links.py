@@ -13,11 +13,11 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from zeropoint_agent.dag import DAG
-from zeropoint_agent.inode import NodeStatus, ResolveMode
+from zeropoint_agent.inode import NodeStatus
 from zeropoint_agent.mdns import MdnsRegistry
 from zeropoint_agent.nodes.config.namespace import Namespace
-from zeropoint_agent.nodes.config.var import Var, VarResult
-from zeropoint_agent.nodes.system.envoy import SystemEnvoy
+from zeropoint_agent.nodes.config.var import Var
+from zeropoint_agent.nodes.system.envoy import SystemEnvoy, SystemEnvoyResult
 from zeropoint_agent.nodes.user.exposure import (
     Exposure,
     SYSTEM_ENVOY_NODE_ID,
@@ -97,21 +97,23 @@ class ExposureAndLinkTests(unittest.TestCase):
             (_add_http_service(dag, "qbittorrent", 8080), "qbittorrent", 8080),
             (_add_http_service(dag, "youtube-dl", 8090), "youtube-dl", 8090),
         )
-        for service_id, slug, port in services:
+        for service_id, slug, _port in services:
+            exposure_id = f"{service_id}/exposure_{slug}"
             dag.add(
-                f"{service_id}/exposure_{slug}",
+                exposure_id,
                 Exposure(name=slug),
                 parents=[service_id, SYSTEM_ENVOY_NODE_ID],
                 perms="r--",
                 tags={"exposure"},
             )
-            result = dag.get(service_id).node.resolve(
-                VarResult(
-                    name="ports",
-                    value={"http": {"port": port, "protocol": "http"}},
-                ),
-                ResolveMode.MOCK,
-            )
+            with patch(
+                "zeropoint_agent.envoy_manager."
+                "ensure_container_on_zeropoint_network",
+            ):
+                result = dag.get(exposure_id).node.resolve({
+                    service_id: dag.get(service_id).output,
+                    SYSTEM_ENVOY_NODE_ID: SystemEnvoyResult(state="running"),
+                })
             self.assertEqual(result.status, NodeStatus.SUCCESS)
 
         snapshot = build_snapshot("1", list(dag.xds_cache.entries.values()))
@@ -140,7 +142,6 @@ class ExposureAndLinkTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             with patch.dict(os.environ, {
                 "ZEROPOINT_ROOT_PATH": root,
-                "ZEROPOINT_MODE": "mock",
                 "ZEROPOINT_XDS_PORT": "0",
                 "ZEROPOINT_MDNS_ADVERTISE": "0",
                 "ZEROPOINT_SEED_ROOTS": "1",
@@ -287,7 +288,6 @@ class ExposureAndLinkTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             with patch.dict(os.environ, {
                 "ZEROPOINT_ROOT_PATH": root,
-                "ZEROPOINT_MODE": "mock",
                 "ZEROPOINT_XDS_PORT": "0",
                 "ZEROPOINT_MDNS_ADVERTISE": "0",
             }, clear=False):
@@ -323,7 +323,7 @@ class ExposureAndLinkTests(unittest.TestCase):
                         json={"target": "settings/source_a"},
                     )
                     self.assertEqual(linked.status_code, 200, linked.text)
-                    client.post("/api/graph/resolve", json={"mode": "mock"})
+                    client.post("/api/graph/resolve")
                     target = client.get(
                         "/api/graph/nodes/settings/target"
                     ).json()
@@ -334,7 +334,7 @@ class ExposureAndLinkTests(unittest.TestCase):
                         json={"target": "settings/source_b"},
                     )
                     self.assertEqual(relinked.status_code, 200, relinked.text)
-                    client.post("/api/graph/resolve", json={"mode": "mock"})
+                    client.post("/api/graph/resolve")
                     target = client.get(
                         "/api/graph/nodes/settings/target"
                     ).json()
@@ -352,7 +352,7 @@ class ExposureAndLinkTests(unittest.TestCase):
                         json={"config": {"value": "local"}},
                     )
                     self.assertEqual(updated.status_code, 200, updated.text)
-                    client.post("/api/graph/resolve", json={"mode": "mock"})
+                    client.post("/api/graph/resolve")
                     target = client.get(
                         "/api/graph/nodes/settings/target"
                     ).json()

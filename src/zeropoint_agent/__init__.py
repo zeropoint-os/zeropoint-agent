@@ -1,6 +1,6 @@
 """Zeropoint Agent — graph-based infrastructure language."""
 
-from .inode import INode, ResolveMode, NodeStatus, NodeResult, SystemdUnit
+from .inode import INode, NodeStatus, NodeResult
 from .dag import DAG
 
 # Node types — re-exported from nodes package
@@ -10,7 +10,11 @@ from .nodes import (
     DiskInventory, GpuInventory, NetworkInventory, PciInventory,
     SystemInventory, UsbInventory,
     HardwareDevice, HardwareInventory, IntelGpu,
-    Disk, Partition, Format, Mount, MountDir,
+    IntelWifi, IntelAx101BackportsWifi, IntelBluetooth, Rtl8168Nic,
+    Rtl8761bBluetooth,
+    Disk, Partition, ManagedMount, DiscoveredMount, MountDir,
+    Ext4Filesystem, XfsFilesystem, BtrfsFilesystem, FatFilesystem,
+    DiscoveredFilesystem,
     Var, NamespacedVar, OutputVar, DirectoryVar, Namespace, LinkNode,
     Module, Terraform, Exposure, Service,
 )
@@ -25,9 +29,10 @@ from .nodes.hw import (
     HardwareDeviceResult,
     HardwareInventoryResult,
     IntelGpuResult,
+    FirmwareDeviceResult,
     DiskResult,
     PartitionResult,
-    FormatResult,
+    FilesystemResult,
     MountResult,
     MountDirResult,
 )
@@ -41,7 +46,7 @@ from .integrations.tailscale import (
 )
 
 __all__ = [
-    "INode", "ResolveMode", "NodeStatus", "NodeResult", "SystemdUnit", "DAG",
+    "INode", "NodeStatus", "NodeResult", "DAG",
     "ShellScript", "ShellScriptResult",
     "SystemDocker", "SystemDockerResult",
     "DockerNetwork", "DockerNetworkResult",
@@ -49,13 +54,17 @@ __all__ = [
     "DiskInventory", "GpuInventory", "NetworkInventory",
     "PciInventory", "SystemInventory", "UsbInventory",
     "HardwareDevice", "HardwareInventory", "IntelGpu",
-    "Disk", "Partition", "Format", "Mount", "MountDir",
+    "IntelWifi", "IntelAx101BackportsWifi", "IntelBluetooth", "Rtl8168Nic",
+    "Rtl8761bBluetooth",
+    "Disk", "Partition", "ManagedMount", "DiscoveredMount", "MountDir",
+    "Ext4Filesystem", "XfsFilesystem", "BtrfsFilesystem", "FatFilesystem",
+    "DiscoveredFilesystem",
     "Var", "NamespacedVar", "OutputVar", "DirectoryVar", "Namespace", "LinkNode",
     "Module", "Terraform", "Exposure", "Service",
     "NvidiaGpuResult", "AmdGpuResult", "SystemEnvoyResult", "RebootResult",
     "HardwareDeviceResult", "HardwareInventoryResult",
-    "IntelGpuResult",
-    "DiskResult", "PartitionResult", "FormatResult",
+    "IntelGpuResult", "FirmwareDeviceResult",
+    "DiskResult", "PartitionResult", "FilesystemResult",
     "MountResult", "MountDirResult",
     "VarResult", "NamespaceResult", "LinkResult",
     "TerraformResult", "ExposureResult", "ServiceResult",

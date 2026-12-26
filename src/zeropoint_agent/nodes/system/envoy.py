@@ -1,12 +1,12 @@
-"""SystemEnvoy — read-only diagnostic node surfacing the Envoy container state.
+"""SystemEnvoy — the agent-managed Envoy container, verified live.
 
 Not user-creatable from the picker. The agent bootstraps a single
-`system/envoy` node on startup (when not in mock mode) and updates its
-output on each Envoy lifecycle event. All fields are readonly so the
-user can see what's running but not modify anything via the inspector.
-
-Lifecycle commands (start/stop/restart) live on the runner, not on
-this node — the node is purely a window into state.
+`system/envoy` node on startup. Resolving it converges the container
+(idempotently, recovering from interrupted or timed-out Docker operations)
+and succeeds only when Docker reports it running and Envoy's admin API
+reports ``LIVE``, i.e. Envoy has received its initial xDS configuration.
+Anything else is a truthful failure; a later Resolve retries safely.
+All fields are readonly.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any, ClassVar, Optional
 
-from zeropoint_agent.inode import INode, NodeResult, ResolveMode, readonly
+from zeropoint_agent.inode import INode, NodeResult, readonly
 
 logger = logging.getLogger(__name__)
 
@@ -26,6 +26,7 @@ class SystemEnvoyResult:
     image: str = ""
     container_id: str = ""
     runtime_generation: str = ""
+    envoy_state: Optional[str] = None
     xds_port: int = 0
     http_port: int = 80
     https_port: int = 443
@@ -33,50 +34,61 @@ class SystemEnvoyResult:
 
 @dataclass
 class SystemEnvoy(INode[Any, SystemEnvoyResult]):
-    """Read-only diagnostic for the agent-managed Envoy container."""
+    """The agent-managed Envoy container, verified running and LIVE."""
 
     default_perms: ClassVar[str] = "r--"
 
     xds_port: int = readonly(default=18000)
     http_port: int = readonly(default=80)
     https_port: int = readonly(default=443)
+    # Seconds to wait for Envoy to become LIVE; -1 waits indefinitely.
+    startup_timeout: float = readonly(default=60.0)
 
-    def resolve(self, input: Any, mode: ResolveMode) -> NodeResult[SystemEnvoyResult]:
-        if mode == ResolveMode.MOCK:
-            return NodeResult.success(SystemEnvoyResult(
-                state="mock",
-                image="envoyproxy/envoy:mock",
-                container_id="mock-envoy",
-                runtime_generation="mock-generation",
-                xds_port=self.xds_port,
-                http_port=self.http_port,
-                https_port=self.https_port,
-            ))
-        # Live mode: ensure the container is up (idempotent) then report
-        # its actual state. Resolving system/envoy is therefore the
-        # canonical "make sure envoy is running" lever.
-        from zeropoint_agent.envoy_manager import ensure_envoy, envoy_status
-        try:
-            ensure_envoy(
-                xds_port=self.xds_port,
-                http_port=self.http_port,
-                https_port=self.https_port,
-            )
-        except Exception as e:
-            logger.warning("ensure_envoy failed (continuing to report status): %s", e)
-        info = envoy_status() or {}
-        return NodeResult.success(SystemEnvoyResult(
+    def _result(self, info: dict) -> SystemEnvoyResult:
+        return SystemEnvoyResult(
             state=info.get("state", "unknown"),
             image=info.get("image", ""),
             container_id=info.get("id", ""),
             runtime_generation=info.get("runtime_generation", ""),
+            envoy_state=info.get("envoy_state"),
             xds_port=self.xds_port,
             http_port=self.http_port,
             https_port=self.https_port,
-        ))
+        )
 
-    def verify(self, mode: ResolveMode) -> NodeResult[SystemEnvoyResult]:
-        return self.resolve(None, mode)
+    def resolve(self, input: Any) -> NodeResult[SystemEnvoyResult]:
+        from zeropoint_agent.envoy_manager import (
+            LIVE, EnvoyError, ensure_envoy, envoy_status,
+        )
+        try:
+            info = ensure_envoy(
+                xds_port=self.xds_port,
+                http_port=self.http_port,
+                https_port=self.https_port,
+                startup_timeout=self.startup_timeout,
+            )
+        except EnvoyError as error:
+            observed = envoy_status() or error.info
+            return NodeResult.failed(str(error), self._result(observed or {}))
+        except Exception as error:
+            logger.exception("ensure_envoy failed")
+            observed = envoy_status() or {}
+            return NodeResult.failed(
+                f"ensuring envoy failed: {error}", self._result(observed),
+            )
+        result = self._result(info)
+        # Never report success for anything but a verified, live runtime.
+        if (
+            result.state != "running"
+            or not result.runtime_generation
+            or result.envoy_state != LIVE
+        ):
+            return NodeResult.failed(
+                f"envoy is not live (container {result.state}, "
+                f"admin state {result.envoy_state or 'unknown'})",
+                result,
+            )
+        return NodeResult.success(result)
 
-    def remove(self, mode: ResolveMode) -> NodeResult[SystemEnvoyResult]:
+    def remove(self, input: Any) -> NodeResult[SystemEnvoyResult]:
         return NodeResult.success()

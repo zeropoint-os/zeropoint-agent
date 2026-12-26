@@ -752,18 +752,48 @@ class SQLiteGraphStore(GraphStore):
         diff: Dict[str, Any],
         commands: List[Dict[str, Any]],
         dependencies: List[tuple[str, str]],
-    ) -> None:
+    ) -> bool:
+        """Transactionally reconcile the active command set to ``commands``.
+
+        * New commands are added; a command whose intent is unchanged keeps
+          its progress (e.g. ``waiting`` for a reboot); a changed intent is
+          re-queued.
+        * Commands that never ran (``queued``/``blocked``/``cancelled``) and
+          are no longer planned are deleted with their dependencies.
+        * Executed commands absent from the plan stay as history: the
+          caller compiled against the effective applied graph, so any
+          compensating removal is itself a planned command.
+        * A ``running`` command is never rewritten under the worker: the
+          refresh is reported as deferred (target revision not advanced).
+        """
+        planned = {str(command["node_id"]): command for command in commands}
+        deferred = False
         with self._write_scope():
-            self._conn.execute(
-                """
-                UPDATE resolves
-                SET target_revision = ?, desired_graph_json = ?, diff_json = ?,
-                    updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-                WHERE id = ?
-                """,
-                (target_revision, _json_dumps(desired_graph), _json_dumps(diff), resolve_id),
-            )
-            for command in commands:
+            existing = {
+                str(row["node_id"]): row
+                for row in self._conn.execute(
+                    "SELECT node_id, status, payload_json FROM commands "
+                    "WHERE resolve_id = ?",
+                    (resolve_id,),
+                ).fetchall()
+            }
+            for node_id, row in existing.items():
+                status = str(row["status"])
+                old_intent = (_json_loads(row["payload_json"], {}) or {}).get(
+                    "intent")
+                new = planned.get(node_id)
+                if status == "running":
+                    if new is None or new.get("intent") != old_intent:
+                        deferred = True
+                    planned.pop(node_id, None)
+                    continue
+                if new is None and status in {"queued", "blocked", "cancelled"}:
+                    self._conn.execute(
+                        "DELETE FROM commands WHERE resolve_id = ? AND "
+                        "node_id = ?",
+                        (resolve_id, node_id),
+                    )
+            for command in planned.values():
                 self._conn.execute(
                     """
                     INSERT INTO commands(resolve_id, node_id, action, payload_json)
@@ -772,13 +802,16 @@ class SQLiteGraphStore(GraphStore):
                         action = excluded.action,
                         payload_json = excluded.payload_json,
                         status = CASE
-                            WHEN commands.payload_json <> excluded.payload_json
+                            WHEN json_extract(commands.payload_json, '$.intent')
+                                IS NOT json_extract(excluded.payload_json, '$.intent')
                             THEN 'queued' ELSE commands.status END,
                         result_json = CASE
-                            WHEN commands.payload_json <> excluded.payload_json
+                            WHEN json_extract(commands.payload_json, '$.intent')
+                                IS NOT json_extract(excluded.payload_json, '$.intent')
                             THEN NULL ELSE commands.result_json END,
                         error_json = CASE
-                            WHEN commands.payload_json <> excluded.payload_json
+                            WHEN json_extract(commands.payload_json, '$.intent')
+                                IS NOT json_extract(excluded.payload_json, '$.intent')
                             THEN NULL ELSE commands.error_json END,
                         updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
                     """,
@@ -789,6 +822,12 @@ class SQLiteGraphStore(GraphStore):
                         _json_dumps(command),
                     ),
                 )
+            remaining = {
+                str(row["node_id"]) for row in self._conn.execute(
+                    "SELECT node_id FROM commands WHERE resolve_id = ?",
+                    (resolve_id,),
+                ).fetchall()
+            }
             self._conn.execute(
                 "DELETE FROM command_dependencies WHERE resolve_id = ?",
                 (resolve_id,),
@@ -802,8 +841,21 @@ class SQLiteGraphStore(GraphStore):
                 (
                     (resolve_id, command_id, depends_on)
                     for command_id, depends_on in dependencies
+                    if command_id in remaining and depends_on in remaining
                 ),
             )
+            self._conn.execute(
+                """
+                UPDATE resolves
+                SET target_revision = CASE WHEN ? THEN target_revision ELSE ? END,
+                    desired_graph_json = ?, diff_json = ?,
+                    updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                WHERE id = ?
+                """,
+                (int(deferred), target_revision, _json_dumps(desired_graph),
+                 _json_dumps(diff), resolve_id),
+            )
+        return not deferred
 
     def update_resolve_status(
         self,
@@ -906,6 +958,8 @@ class SQLiteGraphStore(GraphStore):
             if row is None:
                 return None
             resolve_id = str(row["id"])
+            # Interrupted (running) and reboot-blocked (waiting) commands are
+            # incomplete; re-queue them so their idempotent operation reruns.
             self._conn.execute(
                 """
                 UPDATE commands
@@ -913,7 +967,7 @@ class SQLiteGraphStore(GraphStore):
                     lease_owner = NULL,
                     lease_expires_at = NULL,
                     updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-                WHERE resolve_id = ? AND status = 'running'
+                WHERE resolve_id = ? AND status IN ('running', 'waiting')
                 """,
                 (resolve_id,),
             )

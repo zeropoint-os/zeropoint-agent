@@ -2,10 +2,9 @@
 
 import logging
 import os
-from dataclasses import asdict, dataclass
-from typing import Dict
+from dataclasses import dataclass
 
-from zeropoint_agent.inode import INode, ResolveMode, NodeResult
+from zeropoint_agent.inode import INode, NodeResult
 from zeropoint_agent.nodes.hw.mount import MountResult
 
 logger = logging.getLogger(__name__)
@@ -26,27 +25,14 @@ class MountDir(INode[MountResult, MountDirResult]):
     path: str
     mode: str = "0755"
 
-    def resolve(self, input: MountResult, mode: ResolveMode) -> NodeResult[MountDirResult]:
+    def resolve(self, input: MountResult) -> NodeResult[MountDirResult]:
         result = MountDirResult(path=self.path, mode=self.mode)
-        if mode == ResolveMode.MOCK:
-            return NodeResult.success(result)
-
         try:
             os.makedirs(self.path, mode=int(self.mode, 8), exist_ok=True)
             return NodeResult.success(result)
         except Exception as e:
             return NodeResult.failed(str(e), result)
 
-    def verify(self, mode: ResolveMode) -> NodeResult[MountDirResult]:
-        result = MountDirResult(path=self.path, mode=self.mode)
-        if mode == ResolveMode.MOCK:
-            return NodeResult.success(result)
-        if os.path.isdir(self.path):
-            return NodeResult.success(result)
-        return NodeResult()
-
-    def remove(self, mode: ResolveMode) -> NodeResult[MountDirResult]:
-        if mode == ResolveMode.MOCK:
-            return NodeResult.success()
+    def remove(self, input: MountResult) -> NodeResult[MountDirResult]:
         # Don't rm -rf from a node
         return NodeResult.success()

@@ -43,8 +43,8 @@ class XdsRunner:
     def attach_to_dag(self, dag) -> None:
         """Expose the cache to the DAG so node.resolve() can write slices.
 
-        Service.resolve reads `self.dag.xds_cache` to publish/clear its
-        own slice. We attach the cache by name (not constructor-time)
+        Exposure.resolve/remove read `self.dag.xds_cache` to publish/clear
+        their own slice. We attach the cache by name (not constructor-time)
         so the DAG and xDS lifecycles stay independent.
         """
         dag.xds_cache = self.cache

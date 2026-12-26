@@ -14,7 +14,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any, List, Optional
 
-from zeropoint_agent.inode import INode, NodeResult, ResolveMode
+from zeropoint_agent.inode import INode, NodeResult
 
 logger = logging.getLogger(__name__)
 
@@ -52,18 +52,12 @@ class Namespace(INode[Any, NamespaceResult]):
     description: Optional[str] = None
     creatable_child_types: Optional[List[str]] = None
 
-    def resolve(self, input: Any, mode: ResolveMode) -> NodeResult[NamespaceResult]:
+    def resolve(self, input: Any) -> NodeResult[NamespaceResult]:
         inherited = _inherited_path(input)
         full = f"{inherited}/{self.name}" if inherited else self.name
         return NodeResult.success(NamespaceResult(name=self.name, path=full))
 
-    def verify(self, mode: ResolveMode) -> NodeResult[NamespaceResult]:
-        # verify() can't compute the inherited path (no access to parents),
-        # so always defer to resolve() which the executor calls with the
-        # full parent-output input.
-        return NodeResult.pending_reboot(NamespaceResult(name=self.name, path=self.name))
-
-    def remove(self, mode: ResolveMode) -> NodeResult[NamespaceResult]:
+    def remove(self, input: Any) -> NodeResult[NamespaceResult]:
         return NodeResult.success()
 
 

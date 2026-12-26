@@ -1,24 +1,19 @@
 """DAG — the compiler and runtime for the graph-based language.
 
 dag.add() is the compiler — validates I/O types at edge creation.
-dag.resolve() is the runtime — topo-walks and propagates values.
-
-The executor is a generic NodeResult processor — it doesn't know
-what any node does, just reads the result and does the plumbing.
+The Resolve engine (resolve_engine.py) is the only runtime: it compiles the
+desired/applied diff into a durable command DAG and invokes node operations.
 """
 
 import importlib
 import logging
 from dataclasses import dataclass, asdict, field
-from pathlib import Path as FilePath
 from typing import Any, Dict, Iterable, List, Optional, Set, get_args
 
 from zeropoint_agent.inode import (
     INode,
-    NodeResult,
     NodeStatus,
     ProducedNode,
-    ResolveMode,
 )
 
 logger = logging.getLogger(__name__)
@@ -115,10 +110,9 @@ class ProducedReconciliation:
 
 class DAG:
     """
-    The graph — compiler + runtime.
+    The desired graph — typed nodes, edges, and their last observed state.
 
-    add() type-checks edges. resolve() propagates values.
-    The executor processes NodeResult objects generically.
+    add() type-checks edges. Execution belongs to the Resolve engine.
     """
 
     def __init__(self, store=None):
@@ -337,7 +331,7 @@ class DAG:
 
         Missing produced nodes are removed only when no node outside the
         missing set depends on them. Referenced missing nodes stay in the
-        graph, are invalidated, and fail through their ordinary verify/resolve
+        graph, are invalidated, and fail through their ordinary resolve
         behavior until the producer emits them again.
         """
         if producer_id not in self._nodes:
@@ -463,7 +457,7 @@ class DAG:
                 entry.error = None
                 if self._store:
                     self._store.update_status(node_id, NodeStatus.PENDING.value)
-                    self._store.invalidate_descendants(node_id)
+                self._invalidate_descendants(node_id)
                 retained.add(node_id)
                 missing.remove(node_id)
                 continue
@@ -542,7 +536,7 @@ class DAG:
                 ),
                 list(spec.parents),
             )
-            self._store.invalidate_descendants(node_id)
+        self._invalidate_descendants(node_id)
 
         node.id = node_id
         node.dag = self
@@ -559,6 +553,26 @@ class DAG:
         entry.tags = set(spec.tags)
         entry.producer_id = producer_id
         entry.default_property = spec.default_property
+
+    def _invalidate_descendants(self, node_id: str) -> None:
+        """Mark every descendant pending, in the store and in memory.
+
+        The Resolve engine selects nodes to re-run from in-memory status, so
+        both must agree for children to reconverge on a changed parent.
+        """
+        if self._store:
+            self._store.invalidate_descendants(node_id)
+        pending = [node_id]
+        seen: Set[str] = set()
+        while pending:
+            parent_id = pending.pop()
+            for child_id, child in self._nodes.items():
+                if parent_id in child.parents and child_id not in seen:
+                    seen.add(child_id)
+                    child.status = NodeStatus.PENDING
+                    child.output = None
+                    child.error = None
+                    pending.append(child_id)
 
     def _compute_path(self, node: INode, parents: List[str]) -> str:
         """Compute a node's path from its Namespace parents.
@@ -631,123 +645,6 @@ class DAG:
             result.append(bit if granted else "-")
         return "".join(result)
 
-    def resolve(self, mode: ResolveMode = ResolveMode.LIVE) -> Dict[str, NodeStatus]:
-        """Run the graph — propagate values through I → O edges."""
-        logger.info(f"Resolving DAG ({len(self._nodes)} nodes, mode={mode.value})")
-        results = {}
-
-        for node_id in self._order:
-            entry = self._nodes[node_id]
-            result = self._resolve_node(node_id, entry, mode)
-            results[node_id] = result.status
-
-        return results
-
-    def resolve_subset(self, node_ids: list, mode: ResolveMode = ResolveMode.LIVE) -> Dict[str, NodeStatus]:
-        """Resolve only the specified nodes, in topo order."""
-        results = {}
-        ordered = [nid for nid in self._order if nid in node_ids]
-        for node_id in ordered:
-            entry = self._nodes[node_id]
-            result = self._resolve_node(node_id, entry, mode)
-            results[node_id] = result.status
-        return results
-
-    def _resolve_node(self, node_id: str, entry: NodeEntry, mode: ResolveMode) -> NodeResult:
-        """Resolve a single node — the legacy synchronous processor."""
-        node = entry.node
-
-        try:
-            # Check parents — BLOCKED, ERROR, or SKIPPED parents block children
-            allowed = {NodeStatus.SUCCESS, NodeStatus.PENDING_REBOOT}
-            if mode == ResolveMode.DRY_RUN:
-                allowed.add(NodeStatus.PENDING)
-
-            for parent_id in entry.parents:
-                parent_status = self._nodes[parent_id].status
-
-                # SKIPPED or SUCCESS_SKIP parent → skip children too
-                if parent_status in (NodeStatus.SKIPPED, NodeStatus.SUCCESS_SKIP):
-                    entry.status = NodeStatus.SKIPPED
-                    self._persist_status(node_id, entry)
-                    r = NodeResult.skipped(f"parent {parent_id} {parent_status.value}")
-                    logger.info(f"⊘ {node_id} — skipped (parent {parent_id} {parent_status.value})")
-                    return r
-
-                if parent_status not in allowed:
-                    entry.status = NodeStatus.BLOCKED
-                    self._persist_status(node_id, entry)
-                    r = NodeResult()
-                    r.status = NodeStatus.BLOCKED
-                    return r
-
-            # Gather input
-            # 0 parents → None
-            # 1 parent → that parent's output
-            # N parents → dict {parent_id: parent_output}
-            if not entry.parents:
-                input_val = None
-            elif len(entry.parents) == 1:
-                input_val = self._nodes[entry.parents[0]].output
-            else:
-                input_val = {
-                    pid: self._nodes[pid].output
-                    for pid in entry.parents
-                }
-
-            # Verify first
-            verify_result = node.verify(mode)
-
-            if verify_result.status == NodeStatus.SUCCESS:
-                entry.status = NodeStatus.SUCCESS
-                entry.output = verify_result.output
-                self._persist_status(node_id, entry)
-                logger.info(f"✓ {node_id} — already converged")
-                return verify_result
-
-            # Dry run: report what would change, use mock output for propagation
-            if mode == ResolveMode.DRY_RUN:
-                mock_result = node.resolve(input_val, ResolveMode.MOCK)
-                entry.status = NodeStatus.PENDING
-                entry.output = mock_result.output
-                self._persist_status(node_id, entry)
-                logger.info(f"~ {node_id} — would change (dry run)")
-                r = NodeResult()
-                r.status = NodeStatus.PENDING
-                r.output = mock_result.output
-                return r
-
-            # Resolve
-            entry.status = NodeStatus.RUNNING
-            logger.info(f"Resolving {node_id} ({type(node).__name__})")
-
-            result = node.resolve(input_val, mode)
-
-            # Process the result generically
-            entry.status = result.status
-            entry.output = result.output
-            entry.error = result.error
-
-            # Write systemd units if any (skip in mock mode)
-            if mode != ResolveMode.MOCK:
-                for unit in result.systemd_units:
-                    self._write_systemd_unit(unit)
-
-            self._persist_status(node_id, entry)
-
-            status_icon = {"success": "✓", "pending_reboot": "⏳", "error": "✗"}.get(
-                result.status.value, "?")
-            logger.info(f"{status_icon} {node_id} — {result.status.value}")
-
-            return result
-
-        except Exception as e:
-            logger.error(f"✗ {node_id} — failed: {e}")
-            entry.status = NodeStatus.ERROR
-            entry.error = str(e)
-            self._persist_status(node_id, entry)
-            return NodeResult.failed(str(e))
-
     def _persist_status(self, node_id: str, entry: NodeEntry) -> None:
         if not self._store:
             return
@@ -765,18 +662,6 @@ class DAG:
         self._store.update_status(
             node_id, status=entry.status.value,
             output=output_dict, output_type=output_type, error=entry.error)
-
-    def _write_systemd_unit(self, unit) -> None:
-        """Write a systemd unit file."""
-        unit_dir = FilePath("/etc/systemd/system")
-        unit_path = unit_dir / f"{unit.name}.service"
-        try:
-            unit_path.write_text(unit.render())
-            logger.info(f"Wrote systemd unit: {unit_path}")
-        except PermissionError:
-            logger.debug(f"Would write systemd unit: {unit.name}.service")
-        except Exception as e:
-            logger.warning(f"Failed to write systemd unit {unit.name}: {e}")
 
     def remove(self, node_id: str, *, persist: bool = True) -> None:
         """Remove a node from memory and, unless already deleted, storage."""

@@ -24,6 +24,7 @@
  */
 
 import type { DagNode } from './types';
+import { isConfigField } from './nodeSchemas';
 import type { NodeTypeSchema, FieldSchema } from './nodeSchemas';
 import { getWidget } from './widgets/registry';
 import { listStandardFields } from './widgets/standard-fields';
@@ -80,7 +81,7 @@ function readRows(node: DagNode, schema?: NodeTypeSchema): Row[] {
     const rows: Row[] = [];
 
     if (schema) {
-        for (const f of schema.fields) {
+        for (const f of schema.fields.filter(isConfigField)) {
             seen.add(f.name);
             rows.push({ name: f.name, type: f.type, field: f, value: config[f.name] });
         }
@@ -106,10 +107,16 @@ function editRows(
     schema: NodeTypeSchema | undefined,
     values: Record<string, any>,
     onChange: (name: string, value: any) => void,
+    creating: boolean,
 ): Row[] {
     const rows: Row[] = [];
     if (schema) {
-        for (const f of schema.fields) {
+        // Request-level fields (e.g. a creation confirmation) apply only
+        // when creating; editing an existing node changes its config.
+        const fields = creating
+            ? schema.fields
+            : schema.fields.filter(isConfigField);
+        for (const f of fields) {
             rows.push({
                 name: f.name,
                 type: f.type,
@@ -142,7 +149,7 @@ export function PropertyInspector(props: Props) {
         if (!values || !onChange) {
             throw new Error('PropertyInspector: editable mode requires values and onChange');
         }
-        rows = editRows(schema, values, onChange);
+        rows = editRows(schema, values, onChange, !node);
     } else {
         if (!node) {
             throw new Error('PropertyInspector: read mode requires a node');

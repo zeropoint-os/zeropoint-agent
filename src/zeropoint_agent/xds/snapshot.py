@@ -294,6 +294,11 @@ def make_tailnet_route_config(
     )
 
 
+# Version of the empty snapshot served before the first cache flush; flushed
+# snapshots are numbered v1, v2, ... by ``AdsServer.next_version``.
+INITIAL_VERSION = "v0"
+
+
 @dataclass
 class Snapshot:
     version: str

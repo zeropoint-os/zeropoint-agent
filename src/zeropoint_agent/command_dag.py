@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+import hashlib
+import json
+from dataclasses import asdict, dataclass, field, replace
 from enum import Enum
 from typing import Any, Dict, Iterable, List, Mapping, Set, Tuple
 
@@ -184,7 +186,35 @@ class Command:
             "action": self.action.value,
             "before": self.before.to_dict() if self.before else None,
             "after": self.after.to_dict() if self.after else None,
+            "intent": self.intent(),
         }
+
+    def intent(self) -> str:
+        """Fingerprint of what this command must achieve.
+
+        Runtime observations (status, output, error) are excluded: a plan
+        refresh keeps a command's progress (e.g. ``waiting`` for a reboot)
+        unless what it must achieve changed. A resolve must reach ``after``
+        (its baseline does not change the goal); a remove tears down
+        ``before``.
+        """
+        runtime = {"status", "output", "output_type", "error"}
+
+        def stable(definition: NodeDefinition | None):
+            if definition is None:
+                return None
+            return {k: v for k, v in definition.to_dict().items()
+                    if k not in runtime}
+
+        if self.action == CommandAction.RESOLVE:
+            goal = [self.action.value, stable(self.after)]
+        else:
+            goal = [self.action.value, stable(self.before)]
+        value = json.dumps(
+            goal,
+            sort_keys=True, default=str,
+        )
+        return hashlib.sha256(value.encode()).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -242,6 +272,44 @@ class CommandPlan:
             ],
             list(self.dependencies),
         )
+
+
+# Command states whose node's effects may already exist on the host.
+_EFFECTFUL = {"succeeded", "skipped", "waiting", "running", "failed"}
+
+
+def effective_applied(
+    applied: GraphSnapshot,
+    commands: Iterable[Mapping[str, Any]],
+) -> GraphSnapshot:
+    """What the host reflects after part of an active Resolve has run.
+
+    The Resolve's starting applied graph, plus every resolve command that has
+    (possibly) taken effect, minus every completed removal. Refreshing an
+    active plan against this baseline (not the starting one) means a node
+    added and executed earlier in the same Resolve gets a compensating
+    removal when it is deleted, instead of being forgotten with its effects.
+    """
+    nodes = dict(applied.nodes)
+    for command in commands:
+        payload = command.get("payload") or {}
+        status = str(command.get("status"))
+        node_id = str(command.get("node_id"))
+        if payload.get("action") == CommandAction.RESOLVE.value:
+            if status in _EFFECTFUL and payload.get("after"):
+                after = NodeDefinition.from_dict(payload["after"])
+                result = command.get("result") or {}
+                output = result.get("output")
+                nodes[node_id] = replace(
+                    after,
+                    status=str(result.get("status") or after.status),
+                    output=dict(output) if isinstance(output, Mapping)
+                    else after.output,
+                )
+        elif payload.get("action") == CommandAction.REMOVE.value:
+            if status in {"succeeded", "skipped"}:
+                nodes.pop(node_id, None)
+    return GraphSnapshot(nodes=dict(sorted(nodes.items())))
 
 
 def persist_command_plan(

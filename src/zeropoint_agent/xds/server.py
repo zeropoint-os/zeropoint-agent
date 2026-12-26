@@ -24,7 +24,7 @@ from envoy_data_plane.envoy.service.discovery.v3 import (
 )
 from envoy_data_plane.google.protobuf import Any as PbAny
 
-from zeropoint_agent.xds.snapshot import Snapshot
+from zeropoint_agent.xds.snapshot import INITIAL_VERSION, Snapshot, build_snapshot
 
 logger = logging.getLogger(__name__)
 
@@ -66,7 +66,11 @@ class AdsServer(AggregatedDiscoveryServiceBase):
     """
 
     def __init__(self):
-        self._snapshot: Optional[Snapshot] = None
+        # Serve a valid empty configuration from the start. Envoy stays in
+        # PRE_INITIALIZING until its first CDS and LDS responses arrive, and
+        # an empty graph never makes the cache dirty, so without this a
+        # fresh Envoy would wait forever with its listeners closed.
+        self._snapshot: Optional[Snapshot] = build_snapshot(INITIAL_VERSION, [])
         self._cv = asyncio.Condition()
         self._counter = 0
 

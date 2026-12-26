@@ -1,10 +1,23 @@
 """NvidiaGpu — detects NVIDIA GPU and driver status."""
 
-import subprocess
 from dataclasses import dataclass, field
 from typing import Optional, List
 
-from zeropoint_agent.inode import INode, ResolveMode, NodeResult
+from zeropoint_agent.inode import INode, NodeResult
+from zeropoint_agent.nodes._process import run_bounded
+
+PROBE_TIMEOUT = 5
+PROBE_GRACE = 1.0
+
+
+def _probe(command, require_success: bool = False) -> Optional[str]:
+    """stdout of a bounded probe; None when missing or timed out."""
+    result = run_bounded(command, PROBE_TIMEOUT, grace=PROBE_GRACE)
+    if result.timed_out or result.not_found:
+        return None
+    if require_success and result.returncode != 0:
+        return None
+    return result.stdout
 
 
 @dataclass
@@ -23,36 +36,26 @@ class NvidiaGpuResult:
 
 
 def _detect() -> bool:
-    try:
-        out = subprocess.run(["lspci"], capture_output=True, text=True, timeout=5)
-        if "NVIDIA" in out.stdout:
-            return True
-    except Exception:
-        pass
-    try:
-        return subprocess.run(["nvidia-smi"], capture_output=True, timeout=5).returncode == 0
-    except Exception:
-        return False
+    if "NVIDIA" in (_probe(["lspci"]) or ""):
+        return True
+    return _driver_ok()
 
 
 def _driver_ok() -> bool:
-    try:
-        return subprocess.run(["nvidia-smi"], capture_output=True, timeout=5).returncode == 0
-    except Exception:
-        return False
+    return _probe(["nvidia-smi"], require_success=True) is not None
 
 
 def _query() -> tuple:
     """Query driver version and GPU list."""
     version = None
     gpus = []
+    out = _probe(
+        ["nvidia-smi", "--query-gpu=driver_version,name,memory.total,uuid",
+         "--format=csv,noheader,nounits"],
+        require_success=True)
     try:
-        out = subprocess.run(
-            ["nvidia-smi", "--query-gpu=driver_version,name,memory.total,uuid",
-             "--format=csv,noheader,nounits"],
-            capture_output=True, text=True, timeout=5)
-        if out.returncode == 0:
-            for line in out.stdout.strip().split("\n"):
+        if out is not None:
+            for line in out.strip().split("\n"):
                 parts = [p.strip() for p in line.split(",")]
                 if len(parts) >= 4:
                     if not version:
@@ -70,10 +73,7 @@ def _query() -> tuple:
 @dataclass
 class NvidiaGpu(INode[None, NvidiaGpuResult]):
 
-    def resolve(self, input: None, mode: ResolveMode) -> NodeResult[NvidiaGpuResult]:
-        if mode == ResolveMode.MOCK:
-            return NodeResult.success(NvidiaGpuResult(True, True, "mock",
-                [GpuInfo("Mock GPU", 8192, "GPU-mock-uuid")]))
+    def resolve(self, input: None) -> NodeResult[NvidiaGpuResult]:
         if not _detect():
             return NodeResult.skipped("No NVIDIA GPU")
         if _driver_ok():
@@ -81,16 +81,5 @@ class NvidiaGpu(INode[None, NvidiaGpuResult]):
             return NodeResult.success_skip(NvidiaGpuResult(True, True, version, gpus))
         return NodeResult.success(NvidiaGpuResult(True, False))
 
-    def verify(self, mode: ResolveMode) -> NodeResult[NvidiaGpuResult]:
-        if mode == ResolveMode.MOCK:
-            return NodeResult.success(NvidiaGpuResult(True, True, "mock",
-                [GpuInfo("Mock GPU", 8192, "GPU-mock-uuid")]))
-        if not _detect():
-            return NodeResult.skipped("No NVIDIA GPU")
-        if _driver_ok():
-            version, gpus = _query()
-            return NodeResult.success_skip(NvidiaGpuResult(True, True, version, gpus))
-        return NodeResult.pending_reboot(NvidiaGpuResult(True, False))
-
-    def remove(self, mode: ResolveMode) -> NodeResult[NvidiaGpuResult]:
+    def remove(self, input: None) -> NodeResult[NvidiaGpuResult]:
         return NodeResult.success()
