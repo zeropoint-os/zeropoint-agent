@@ -37,6 +37,9 @@ class SystemEnvoy(INode[Any, SystemEnvoyResult]):
     """The agent-managed Envoy container, verified running and LIVE."""
 
     default_perms: ClassVar[str] = "r--"
+    # A SUCCESS is an observation of a live process; it does not survive an
+    # agent restart or host reboot. Every Resolve re-checks reality.
+    refresh_on_resolve: ClassVar[bool] = True
 
     xds_port: int = readonly(default=18000)
     http_port: int = readonly(default=80)

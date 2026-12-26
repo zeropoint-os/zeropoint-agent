@@ -221,12 +221,31 @@ class ResolveEngine:
 
     def recover(self) -> None:
         """Resume the persisted active Resolve after a crash or reboot."""
-        resolve_id = self.store.recover_active_resolve()
+        refresh = [
+            node_id for node_id, entry in self.dag.nodes.items()
+            if entry.node.refresh_on_resolve
+        ]
+        resolve_id = self.store.recover_active_resolve(refresh)
         if resolve_id is None:
             return
         current = self.store.get_resolve(resolve_id)
         if current is not None and current["status"] != "paused":
             self._launch(resolve_id)
+
+    def reconcile_on_startup(self) -> None:
+        """Re-observe live state after an agent restart or host reboot.
+
+        Persisted results of ``refresh_on_resolve`` nodes describe the world
+        before the restart. Resume the active Resolve with those nodes
+        re-queued, or start one that refreshes them.
+        """
+        with self._lock:
+            self.recover()
+            if self.store.get_current_resolve() is not None:
+                return
+            if any(entry.node.refresh_on_resolve
+                   for entry in self.dag.nodes.values()):
+                self.start()
 
     def current(self) -> dict[str, Any] | None:
         current = self.store.get_current_resolve()

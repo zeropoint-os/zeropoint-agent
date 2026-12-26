@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import os
 import tempfile
+import time
 import unittest
+from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -62,6 +64,11 @@ class FakeContainer:
 
     def unpause(self):
         self.status = "running"
+
+    def stop(self, timeout=None):
+        self.daemon.calls.append(("stop", self.name))
+        self.status = "exited"
+        self.pid = 0
 
     def remove(self, force=False):
         self.daemon.calls.append(("remove", self.name))
@@ -126,7 +133,9 @@ class Client:
         self.images = daemon.images
 
 
-class EnvoyConvergenceTests(unittest.TestCase):
+class FakeEnvoyHost:
+    """Fake Docker daemon and Envoy admin state behind envoy_manager."""
+
     def setUp(self):
         self._dir = tempfile.TemporaryDirectory()
         self.addCleanup(self._dir.cleanup)
@@ -163,6 +172,9 @@ class EnvoyConvergenceTests(unittest.TestCase):
     def canonical(self):
         return [c for c in self.daemon.containers.values()
                 if c.name == CONTAINER_NAME]
+
+
+class EnvoyConvergenceTests(FakeEnvoyHost, unittest.TestCase):
 
     def test_recovers_created_leftover_and_stale_temporary(self):
         # Physical finding: image present, a slow create/start left the
@@ -243,8 +255,49 @@ class EnvoyConvergenceTests(unittest.TestCase):
 
     def test_unrelated_containers_are_left_alone(self):
         other = self.daemon.add("zeropoint-envoy-notes", "exited")
+        renamed = self.daemon.add(f"{'b' * 12}_{CONTAINER_NAME}", "exited")
         self.assertEqual(self.resolve().status, NodeStatus.SUCCESS)
         self.assertIn(other.id, self.daemon.containers)
+        self.assertIn(renamed.id, self.daemon.containers)
+
+    def test_foreign_container_with_the_name_is_never_replaced(self):
+        foreign = self.daemon.add(CONTAINER_NAME, "running", {"app": "mine"})
+
+        result = self.resolve()
+
+        self.assertEqual(result.status, NodeStatus.ERROR)
+        self.assertIn("not owned by the agent", result.error)
+        self.assertIn(foreign.id, self.daemon.containers)
+        self.assertEqual(self.daemon.calls, [])
+
+    def test_stopped_container_is_started_in_place(self):
+        # Host reboot after an explicit stop: `unless-stopped` keeps it down.
+        stopped = self.owned(CONTAINER_NAME, "exited")
+
+        result = self.resolve()
+
+        self.assertEqual(result.status, NodeStatus.SUCCESS, result.error)
+        self.assertEqual(self.daemon.calls, [("start", CONTAINER_NAME)])
+        self.assertEqual(result.output.container_id, stopped.id)
+        self.assertTrue(result.output.runtime_generation)
+
+    def test_dead_or_missing_container_is_recreated(self):
+        dead = self.owned(CONTAINER_NAME, "dead")
+        self.assertEqual(self.resolve().status, NodeStatus.SUCCESS)
+        self.assertNotIn(dead.id, self.daemon.containers)
+
+        self.daemon.containers.clear()
+        self.assertEqual(self.resolve().status, NodeStatus.SUCCESS)
+        [container] = self.canonical()
+        self.assertEqual(container.status, "running")
+
+    def test_slow_initialization_waits_for_live(self):
+        states = iter(["PRE_INITIALIZING", None, "INITIALIZING"])
+        with patch.object(envoy_manager, "admin_state",
+                          lambda container: next(states, "LIVE")):
+            result = self.resolve(timeout=5)
+        self.assertEqual(result.status, NodeStatus.SUCCESS, result.error)
+        self.assertEqual(result.output.envoy_state, "LIVE")
 
     def test_docker_unavailable_fails(self):
         with patch.object(envoy_manager, "_docker_client", lambda: None):
@@ -308,3 +361,74 @@ class EnvoyRuntimeContractTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EnvoyAgentRestartTests(FakeEnvoyHost, unittest.TestCase):
+    """Physical finding: after a host reboot Envoy stayed down while the
+    agent rehydrated ``system/envoy`` as SUCCESS."""
+
+    @contextmanager
+    def agent(self, root):
+        from fastapi.testclient import TestClient
+
+        from fake_runner import GraphOnlyRunner
+        from zeropoint_agent.server import create_app
+
+        class EnvoyRunner(GraphOnlyRunner):
+            def resolve(self, node, input):
+                if isinstance(node, SystemEnvoy):
+                    node.startup_timeout = 0.05
+                    return node.resolve(input)
+                return super().resolve(node, input)
+
+        env = {
+            "ZEROPOINT_ROOT_PATH": root, "ZEROPOINT_MDNS_ADVERTISE": "0",
+            "ZEROPOINT_SEED_ROOTS": "1", "ZEROPOINT_XDS_PORT": "0",
+        }
+        with patch.dict(os.environ, env), \
+                TestClient(create_app(node_runner=EnvoyRunner())) as client:
+            yield client
+
+    def startup_envoy(self, client):
+        for _ in range(500):
+            resolve = client.get("/api/graph/resolve").json()
+            if resolve.get("status") not in {"queued", "running"}:
+                break
+            time.sleep(0.01)
+        return client.get("/api/graph/nodes/system/envoy").json()
+
+    def test_restart_reconciles_persisted_success_with_reality(self):
+        root = self._dir.name
+        with self.agent(root) as client:
+            first = self.startup_envoy(client)
+        self.assertEqual(first["status"], "success", first)
+        [container] = self.canonical()
+        # Agent shutdown leaves Envoy serving; it is never stopped.
+        self.assertNotIn(("stop", CONTAINER_NAME), self.daemon.calls)
+        self.assertEqual(container.status, "running")
+
+        # Host reboot with the container left stopped.
+        container.stop()
+        self.daemon.calls.clear()
+        with self.agent(root) as client:
+            second = self.startup_envoy(client)
+        self.assertEqual(second["status"], "success", second)
+        self.assertEqual(container.status, "running")
+        self.assertEqual(self.daemon.calls, [("start", CONTAINER_NAME)])
+
+        # Envoy cannot initialize: the restarted agent reports it truthfully.
+        container.stop()
+        self.admin = "PRE_INITIALIZING"
+        with self.agent(root) as client:
+            third = self.startup_envoy(client)
+        self.assertEqual(third["status"], "error", third)
+
+        # Repeated startup of a live Envoy changes nothing.
+        self.admin = "LIVE"
+        with self.agent(root) as client:
+            self.startup_envoy(client)
+        self.daemon.calls.clear()
+        with self.agent(root) as client:
+            fourth = self.startup_envoy(client)
+        self.assertEqual(fourth["status"], "success", fourth)
+        self.assertEqual(self.daemon.calls, [])

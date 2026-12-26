@@ -166,8 +166,14 @@ application-state database alongside the graph.
 - Terraform
 - Docker
 - Envoy for exposed services. The agent serves a valid empty xDS snapshot
-  from startup, and `system/envoy` succeeds only when its container runs and
-  Envoy's admin API reports `LIVE`.
+  from startup, and `system/envoy` succeeds only when its agent-owned
+  container runs and Envoy's admin API reports `LIVE`. Agent shutdown leaves
+  Envoy serving. On every startup the agent re-checks nodes that report live
+  state (Envoy, hardware): it starts a Resolve for them, or re-queues them in
+  the Resolve it recovers, so a stopped, dead or stale container is started
+  or replaced instead of a persisted success being trusted. A container named
+  `zeropoint-envoy` without the agent's ownership label is reported as a
+  conflict and never replaced.
 - Tailscale is optional; ZeroPoint runs official Tailscale v1.104.7 pinned to
   the multi-arch OCI index
   `tailscale/tailscale@sha256:72c1e19e0aedca96b8533bbb0b4368564410ff20b17e53b804eb6c1f04a31be4`
@@ -357,7 +363,7 @@ node reports success without touching the host.
 ## Release
 
 The package version is declared in `pyproject.toml`. Create a GitHub release
-whose tag matches that version, for example `v3.0.0`. The release workflow
+whose tag matches that version, for example `v3.0.1`. The release workflow
 validates the runtime, builds the production WebUI and stages it into the
 package (`scripts/stage-webui.py`), builds a universal wheel and source
 distribution, verifies both ship the WebUI and that the installed wheel serves
@@ -372,6 +378,6 @@ To reproduce a release build locally:
 (cd webui && npm ci && npm run build)
 python scripts/stage-webui.py
 python -m build
-python scripts/verify-release.py artifacts dist 3.0.0
+python scripts/verify-release.py artifacts dist 3.0.1
 ```
 
