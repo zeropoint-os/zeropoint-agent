@@ -414,7 +414,7 @@ def create_app(*, node_runner: NodeRunner | None = None) -> FastAPI:
         except Exception as e:
             logger.warning("xDS server start failed (continuing without): %s", e)
 
-        app.state.resolve_engine.recover()
+        app.state.resolve_engine.reconcile_on_startup()
 
         def _refresh_hardware() -> None:
             hardware_nodes = [
@@ -464,18 +464,9 @@ def create_app(*, node_runner: NodeRunner | None = None) -> FastAPI:
             await asyncio.to_thread(close_registry)
         except Exception:
             pass
-        dag_state = getattr(app.state, "dag", None)
-        envoy = (
-            dag_state.nodes.get("system/envoy")
-            if dag_state is not None else None
-        )
-        # Only stop a container this agent actually observed running.
-        if envoy is not None and getattr(envoy.output, "container_id", ""):
-            try:
-                from zeropoint_agent.envoy_manager import stop_envoy
-                stop_envoy()
-            except Exception as e:
-                logger.warning("envoy stop failed: %s", e)
+        # Envoy is left running: it keeps serving its last configuration
+        # while the agent restarts, and its restart policy brings it back
+        # after a host reboot. Startup reconciliation verifies it either way.
         store = getattr(app.state, "store", None)
         if store is not None:
             store.close()

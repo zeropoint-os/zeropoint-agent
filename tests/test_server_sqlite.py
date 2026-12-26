@@ -677,6 +677,10 @@ class ServerSQLiteTests(unittest.TestCase):
                 patch.object(resolve_handlers, "current_boot_id",
                              lambda: systemd.boot), \
                 self.client(seed=True, runner=runner) as client:
+            # Startup re-observes the seeded live nodes in its own Resolve.
+            self.assertEqual(self.wait_for_resolve(client)["status"],
+                             "succeeded")
+            self.assertIn("system/envoy", runner.calls)
             self.create_namespace(client, "gpu")
             self.create_namespace(client, "wifi")
             started = client.post("/api/graph/resolve")
@@ -686,6 +690,12 @@ class ServerSQLiteTests(unittest.TestCase):
             store = client.app.state.store
             engine = client.app.state.resolve_engine
             resolve_id = store.get_current_resolve()["id"]
+            resolves = self.resolve_count(store)
+            refresh = {
+                node_id for node_id, entry
+                in client.app.state.dag.nodes.items()
+                if entry.node.refresh_on_resolve
+            }
             runner.calls.clear()
 
             response = client.post("/api/reboot")
@@ -705,7 +715,7 @@ class ServerSQLiteTests(unittest.TestCase):
             self.assertEqual(reboot.requested_boot_id, "boot-1")
             self.assertEqual(len(systemd.ran("systemd-run")), 1)
             self.assertEqual(store.get_current_resolve()["id"], resolve_id)
-            self.assertEqual(self.resolve_count(store), 1)
+            self.assertEqual(self.resolve_count(store), resolves)
 
             # A repeated request in the same boot keeps the pending request
             # and schedules nothing new.
@@ -742,13 +752,17 @@ class ServerSQLiteTests(unittest.TestCase):
             engine.recover()
             completed = self.wait_for_resolve(client)
             self.assertEqual(completed["status"], "succeeded", completed)
-            self.assertEqual(sorted(runner.calls),
-                             ["gpu", "system/reboot", "wifi"])
+            # Waiting commands re-verify; live-state nodes that had already
+            # succeeded in this Resolve are observed again after the reboot.
+            self.assertEqual(
+                sorted(c for c in runner.calls if c not in refresh),
+                ["gpu", "system/reboot", "wifi"])
+            self.assertIn("system/envoy", runner.calls)
             entry = client.app.state.dag.get("system/reboot")
             self.assertEqual(entry.output.requested_boot_id, "boot-1")
             self.assertEqual(entry.output.current_boot_id, "boot-2")
             self.assertEqual(store.get_latest_resolve()["id"], resolve_id)
-            self.assertEqual(self.resolve_count(store), 1)
+            self.assertEqual(self.resolve_count(store), resolves)
 
     @staticmethod
     def resolve_count(store):

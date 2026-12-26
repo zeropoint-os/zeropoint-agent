@@ -11,7 +11,7 @@ import threading
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Dict, Iterator, List, Optional, Sequence
 
 from zeropoint_agent.graph_store import GraphStore, StoredNode
 
@@ -942,7 +942,9 @@ class SQLiteGraphStore(GraphStore):
                     (resolve_id, node_id),
                 )
 
-    def recover_active_resolve(self) -> Optional[str]:
+    def recover_active_resolve(
+        self, refresh: Sequence[str] = (),
+    ) -> Optional[str]:
         with self._write_scope():
             row = self._conn.execute(
                 """
@@ -971,6 +973,19 @@ class SQLiteGraphStore(GraphStore):
                 """,
                 (resolve_id,),
             )
+            # A completed resolve of a refresh node recorded live state from
+            # before the restart; observe it again.
+            for node_id in refresh:
+                self._conn.execute(
+                    """
+                    UPDATE commands
+                    SET status = 'queued',
+                        updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                    WHERE resolve_id = ? AND node_id = ? AND action = 'resolve'
+                      AND status IN ('succeeded', 'skipped')
+                    """,
+                    (resolve_id, node_id),
+                )
             self._conn.execute(
                 """
                 UPDATE resolves

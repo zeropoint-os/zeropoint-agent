@@ -17,7 +17,6 @@ import hashlib
 import json
 import logging
 import os
-import re
 import time
 from pathlib import Path
 from typing import Optional
@@ -173,9 +172,8 @@ class EnvoyError(RuntimeError):
 OWNER_LABEL = "zeropoint.owner"
 OWNER_VALUE = "envoy"
 SPEC_LABEL = "zeropoint.spec"
-# Docker clients (and compose) rename a container to ``<id>_<name>`` while
-# recreating it; an interrupted recreate leaves that temporary behind.
-_TEMPORARY_NAME = re.compile(rf"^/?[0-9a-f]{{6,64}}_{re.escape(CONTAINER_NAME)}$")
+# Docker clients rename a container to ``<id>_<name>`` while recreating it;
+# the temporary keeps its labels, so owned leftovers are found by label.
 
 # Envoy's admin /server_info state once it has its initial xDS configuration.
 LIVE = "LIVE"
@@ -240,23 +238,16 @@ def _remove(container, why: str) -> None:
             raise EnvoyError(f"removing stale envoy container failed: {e}") from e
 
 
+def _owned(container) -> bool:
+    return _labels(container).get(OWNER_LABEL) == OWNER_VALUE
+
+
 def _clean_temporaries(client) -> None:
     """Remove owned containers that are not the canonical one."""
-    candidates = {}
-    for filters in (
-        {"label": f"{OWNER_LABEL}={OWNER_VALUE}"},
-        {"name": CONTAINER_NAME},
-    ):
-        for container in client.containers.list(all=True, filters=filters):
-            candidates[container.id] = container
-    for container in candidates.values():
+    filters = {"label": f"{OWNER_LABEL}={OWNER_VALUE}"}
+    for container in client.containers.list(all=True, filters=filters):
         name = (container.name or "").lstrip("/")
-        if name == CONTAINER_NAME:
-            continue
-        if (
-            _labels(container).get(OWNER_LABEL) == OWNER_VALUE
-            or _TEMPORARY_NAME.match(name)
-        ):
+        if name != CONTAINER_NAME and _owned(container):
             _remove(container, "stale temporary envoy container")
 
 
@@ -389,6 +380,14 @@ def ensure_envoy(
 
     container = _find(client)
     if container is not None:
+        if not _owned(container):
+            raise EnvoyError(
+                f"a container named {CONTAINER_NAME!r} exists but is not "
+                f"owned by the agent (no {OWNER_LABEL}={OWNER_VALUE} label); "
+                "refusing to replace it. Remove it with `docker rm -f "
+                f"{CONTAINER_NAME}` to let the agent create its own.",
+                _container_info(container),
+            )
         if _labels(container).get(SPEC_LABEL) != spec:
             _remove(container, "configuration changed")
             container = None
@@ -439,15 +438,3 @@ def envoy_status() -> Optional[dict]:
         admin_state(container) if info["state"] == "running" else None
     )
     return info
-
-
-def stop_envoy() -> None:
-    client = _docker_client()
-    if client is None:
-        return
-    try:
-        c = client.containers.get(CONTAINER_NAME)
-        c.stop(timeout=5)
-        logger.info("stopped envoy container")
-    except Exception as e:
-        logger.debug("stop envoy: %s", e)

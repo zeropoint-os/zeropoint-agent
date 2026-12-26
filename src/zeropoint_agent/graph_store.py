@@ -11,7 +11,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 
 
 @dataclass
@@ -221,7 +221,14 @@ class GraphStore(ABC):
         pass
 
     @abstractmethod
-    def recover_active_resolve(self) -> Optional[str]:
+    def recover_active_resolve(
+        self, refresh: Sequence[str] = (),
+    ) -> Optional[str]:
+        """Re-queue the active Resolve's incomplete commands.
+
+        Completed ``resolve`` commands of the ``refresh`` nodes are re-queued
+        too: their results observed live state a restart may have changed.
+        """
         pass
 
     @abstractmethod
