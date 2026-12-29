@@ -52,10 +52,15 @@ PACKAGE_FILES = {
     ],
 }
 
-# bookworm-backports firmware-iwlwifi 20240709-2~bpo12+1 adds newer Intel BT.
+# bookworm-backports firmware-iwlwifi 20240709-2~bpo12+1 adds newer Intel BT;
+# 20250410-2~bpo12+1 moved the i915 blobs into firmware-intel-graphics.
 BACKPORT_FILES = {
     "firmware-iwlwifi": PACKAGE_FILES["firmware-iwlwifi"] + [
         "intel/ibt-0040-1050.sfi", "intel/ibt-0040-1050.ddc",
+    ],
+    "firmware-intel-graphics": [
+        "i915/adlp_dmc.bin", "i915/adlp_dmc_ver2_16.bin",
+        "i915/adlp_guc_70.bin", "i915/tgl_guc_70.bin", "i915/tgl_huc.bin",
     ],
 }
 
@@ -465,7 +470,126 @@ class IntelGpuFirmwareTests(FirmwareTestCase):
         ]
         result = self.resolve()
         self.assertEqual(result.status, NodeStatus.ERROR)
-        self.assertIn("not provided by firmware-misc-nonfree", result.error)
+        self.assertIn("not provided by firmware-misc-nonfree "
+                      "(including bookworm-backports)", result.error)
+        self.assertTrue(self.host.ran(
+            "apt-get", "install", "-t", "firmware-intel-graphics"))
+        # The attempt is recorded: no apt on every Resolve.
+        self.host.commands.clear()
+        self.assertEqual(self.resolve().status, NodeStatus.ERROR)
+        self.assertEqual(self.host.ran("apt-get"), [])
+
+    # -- backports kernel: firmware-intel-graphics split -------------------
+
+    def backports_split_boot(self):
+        """Physical finding: backports firmware-misc-nonfree 20250410 is
+        installed but no longer ships i915/; the 6.12 kernel wedges."""
+        self.host.installed_packages.add("firmware-misc-nonfree")
+        self.host.logs["boot-1"] = list(self.PHYSICAL_LOG)
+
+    def test_backports_split_installs_firmware_intel_graphics(self):
+        self.backports_split_boot()
+
+        pending = self.resolve()
+
+        self.assertEqual(pending.status, NodeStatus.PENDING_REBOOT,
+                         pending.error)
+        self.assertEqual(pending.output.firmware_failures, [
+            "i915/adlp_dmc_ver2_16.bin", "i915/tgl_guc_70.bin",
+        ])
+        source = Path(self.host.apt_sources_dir, BACKPORTS_SOURCE_FILE)
+        self.assertEqual(source.read_text().splitlines()[3:5], [
+            "Suites: bookworm-backports", "Components: non-free-firmware",
+        ])
+        self.assertEqual(self.host.ran("apt-get", "install"), [[
+            "apt-get", "-o", "DPkg::Lock::Timeout=7200", "install", "-y",
+            "-t", "bookworm-backports", "--no-install-recommends",
+            "firmware-intel-graphics",
+        ]])
+        for name in pending.output.firmware_failures:
+            self.assertTrue(self.host.firmware_present(name), name)
+        self.assertEqual(len(self.host.ran("update-initramfs")), 1)
+
+        # Same boot: idempotent.
+        self.host.commands.clear()
+        self.assertEqual(self.resolve().status, NodeStatus.PENDING_REBOOT)
+        self.assertEqual(self.host.ran("apt-get"), [])
+        self.assertEqual(self.host.ran("update-initramfs"), [])
+
+        self.host.reboot("boot-2", [
+            f"i915 {GPU_ADDRESS}: [drm] Finished loading DMC firmware "
+            "i915/adlp_dmc_ver2_16.bin (v2.16)",
+            f"i915 {GPU_ADDRESS}: [drm] GT0: GuC firmware i915/tgl_guc_70.bin "
+            "version 70.36.0",
+        ])
+        done = self.resolve()
+        self.assertEqual(done.status, NodeStatus.SUCCESS, done.error)
+        self.assertTrue(done.output.firmware_ok)
+        self.assertEqual(list(Path(self.host.state_dir).iterdir()), [])
+
+        # Converged: later Resolves do no package or boot work.
+        self.host.commands.clear()
+        self.assertEqual(self.resolve().status, NodeStatus.SUCCESS)
+        self.assertEqual(
+            [c[0] for c in self.host.commands], ["dpkg-query", "journalctl"],
+        )
+
+    def test_new_backports_install_replaces_an_earlier_reboot_epoch(self):
+        """Physical finding: a pending_boot_id left by an earlier cycle made
+        the fresh firmware-intel-graphics install an immediate post-reboot
+        ERROR instead of a new PENDING_REBOOT."""
+        self.backports_split_boot()
+        self.host.write_state(self.node_key(), {
+            "initramfs": True, "pending_boot_id": "boot-0",
+        })
+
+        pending = self.resolve()
+
+        self.assertEqual(pending.status, NodeStatus.PENDING_REBOOT,
+                         pending.error)
+        self.assertEqual(len(self.host.ran("apt-get", "install")), 1)
+        self.assertEqual(len(self.host.ran("update-initramfs")), 1)
+        self.assertEqual(
+            self.host.read_state(self.node_key())["pending_boot_id"], "boot-1")
+
+        self.host.reboot("boot-2", [
+            f"i915 {GPU_ADDRESS}: [drm] Finished loading DMC firmware "
+            "i915/adlp_dmc_ver2_16.bin (v2.16)",
+        ])
+        done = self.resolve()
+        self.assertEqual(done.status, NodeStatus.SUCCESS, done.error)
+
+    def test_new_stable_install_replaces_an_earlier_reboot_epoch(self):
+        self.host.write_state(self.node_key(), {"pending_boot_id": "boot-0"})
+        pending = self.resolve()
+        self.assertEqual(pending.status, NodeStatus.PENDING_REBOOT,
+                         pending.error)
+        self.assertEqual(
+            self.host.read_state(self.node_key())["pending_boot_id"], "boot-1")
+
+    def node_key(self):
+        return f"IntelGpu:{self.node.stable_id}"
+
+    def test_backports_split_still_wedged_after_reboot_is_an_error(self):
+        self.backports_split_boot()
+        self.assertEqual(self.resolve().status, NodeStatus.PENDING_REBOOT)
+        self.host.reboot("boot-2", self.PHYSICAL_LOG[-1:])
+        result = self.resolve()
+        self.assertEqual(result.status, NodeStatus.ERROR)
+        self.assertIn("still not converged after the reboot", result.error)
+        self.assertEqual(len(self.host.ran("apt-get", "install")), 1)
+
+    def test_interrupted_initramfs_after_backports_install_is_redone(self):
+        self.backports_split_boot()
+        self.host.fail_next["update-initramfs"] = RunResult(
+            1, "", "update-initramfs: interrupted")
+        self.assertEqual(self.resolve().status, NodeStatus.ERROR)
+
+        self.host.commands.clear()
+        retry = self.resolve()
+        self.assertEqual(retry.status, NodeStatus.PENDING_REBOOT, retry.error)
+        self.assertEqual(self.host.ran("apt-get"), [])
+        self.assertEqual(len(self.host.ran("update-initramfs")), 1)
 
     def test_converged_host_runs_no_package_commands(self):
         self.host.installed_packages.add("firmware-misc-nonfree")

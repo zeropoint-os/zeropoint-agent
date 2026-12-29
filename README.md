@@ -77,7 +77,12 @@ language models inspect and mutate the same REST API and durable graph.
   can load yields PENDING_REBOOT; failures that persist after that reboot, or
   that no package provides, are errors. `IntelBluetooth` may install
   `firmware-iwlwifi` from `<codename>-backports` (non-free-firmware only, via
-  `-t`) when the adapter requests firmware the stable package lacks. These
+  `-t`) when the adapter requests firmware the stable package lacks, and
+  `IntelGpu` likewise installs `firmware-intel-graphics` from backports when
+  i915 requests blobs no installed package provides (Debian 20250410+ moved
+  the `i915/` blobs out of `firmware-misc-nonfree`, so a backports kernel with
+  backports `firmware-misc-nonfree` needs it); the initramfs is then
+  refreshed and the node waits for a reboot. These
   nodes re-verify on every Resolve. Other devices stay read-only
   `HardwareDevice` nodes.
 - **Wi-Fi kinds** (`IntelWifi`, `IntelAx101BackportsWifi`) also own the

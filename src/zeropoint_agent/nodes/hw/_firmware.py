@@ -682,6 +682,7 @@ def _converge(host: DriverHost, spec: FirmwareSpec, status: FirmwareStatus
                 f"(exit {install.returncode}): {install.stderr}"
             )
         installed_now = True
+        _new_reboot_epoch(host, spec)
     status.packages = [
         p for p in spec.packages if p not in missing or host.installed(p)
     ]
@@ -757,11 +758,15 @@ def _converge(host: DriverHost, spec: FirmwareSpec, status: FirmwareStatus
         unprovided = [
             name for name in failures if not host.firmware_present(name)
         ]
-        if backported and spec.initramfs:
-            refresh = host.update_initramfs()
-            if not refresh.ok:
-                return "failed", status, command_failure(
-                    refresh, "update-initramfs")
+    if spec.initramfs and state.get("initramfs") is False:
+        # Backported files must reach the initramfs; intent is recorded
+        # before the refresh so an interrupted one is redone on retry.
+        refresh = host.update_initramfs()
+        if not refresh.ok:
+            return "failed", status, command_failure(
+                refresh, "update-initramfs")
+        state = {**host.read_state(spec.key), "initramfs": True}
+        host.write_state(spec.key, state)
     if unprovided:
         status.firmware_ok = False
         sources = ", ".join(spec.packages)
@@ -870,5 +875,20 @@ def _install_backports(host: DriverHost, spec: FirmwareSpec, state: dict,
         ), False
     host.write_state(spec.key, {
         **host.read_state(spec.key), "backports_attempted": attempted,
+        **({"initramfs": False} if spec.initramfs else {}),
     })
+    _new_reboot_epoch(host, spec)
     return None, True
+
+
+def _new_reboot_epoch(host: DriverHost, spec: FirmwareSpec) -> None:
+    """Forget the reboot scheduled for earlier convergence work.
+
+    Newly installed firmware is loaded only by a reboot after it; a reboot
+    recorded for an earlier cycle must not turn it into a post-reboot
+    failure. The caller records the current boot when it asks for one.
+    """
+    state = host.read_state(spec.key)
+    if "pending_boot_id" in state:
+        del state["pending_boot_id"]
+        host.write_state(spec.key, state)

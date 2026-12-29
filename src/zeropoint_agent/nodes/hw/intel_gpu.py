@@ -4,7 +4,11 @@ Discovered from PCI and DRI state. Resolving it reports the device and
 converges its firmware: Debian ``firmware-misc-nonfree`` (``i915/`` DMC,
 GuC and HuC blobs) is installed when missing, the initramfs is refreshed
 (i915 loads early), and this boot's kernel log is checked for firmware i915
-failed to load for this PCI address. Success requires i915 bound to the
+failed to load for this PCI address. Debian 20250410+ firmware (backports)
+moved the ``i915/`` blobs from ``firmware-misc-nonfree`` into
+``firmware-intel-graphics``; when i915 requests blobs no installed package
+provides (e.g. a backports kernel next to backports firmware-misc-nonfree),
+``firmware-intel-graphics`` is installed from ``<codename>-backports``. Success requires i915 bound to the
 device and no "wedged" GPU in this boot's log. Firmware that only a reboot
 can load yields PENDING_REBOOT; failures persisting after that reboot are
 errors. The node re-verifies on every Resolve.
@@ -55,6 +59,8 @@ class IntelGpu(INode[None, IntelGpuResult]):
     operation_timeout: float = DEFAULT_OPERATION_TIMEOUT
 
     PACKAGES: ClassVar[tuple] = ("firmware-misc-nonfree",)
+    # Requested i915/ blobs the installed packages lack come from here.
+    BACKPORT_PACKAGES: ClassVar[tuple] = ("firmware-intel-graphics",)
     DRIVER: ClassVar[str] = "i915"
     # i915 gives up on the GPU when GuC/HuC/DMC are missing or broken.
     FATAL: ClassVar[tuple] = (
@@ -108,6 +114,7 @@ class IntelGpu(INode[None, IntelGpuResult]):
             packages=self.PACKAGES,
             subject=address,
             firmware_prefixes=("i915/",),
+            backport_packages=self.BACKPORT_PACKAGES,
             initramfs=True,
             expected_driver=self.DRIVER,
             fatal_patterns=self.FATAL,
