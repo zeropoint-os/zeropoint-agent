@@ -410,6 +410,61 @@ html, body, #root {
 .tile:hover { opacity: 0.8; }
 .tile:active { transform: scale(0.98); }
 
+/* Resolve status rail: a thin, always-visible strip at the tile's bottom.
+   Segments have a fixed length so width never implies progress or counts. */
+.tile-rail {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 4px;
+    display: flex;
+    gap: 4px;
+    pointer-events: none;
+}
+
+.rail-segment {
+    display: block;
+    flex: 0 0 24px;
+    height: 100%;
+}
+
+.rail-success { flex: 1 1 auto; background: var(--status-success); }
+.rail-error { background: var(--status-error); }
+.rail-waiting { background: var(--status-pending); }
+.rail-queued { background: var(--status-blocked); }
+
+/* Indeterminate activity: a block slides through the segment. */
+.rail-running {
+    position: relative;
+    overflow: hidden;
+    background: var(--status-blocked);
+}
+
+.rail-running::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 50%;
+    background: var(--status-running);
+    animation: rail-marquee 1.2s linear infinite;
+}
+
+@keyframes rail-marquee {
+    from { transform: translateX(-100%); }
+    to { transform: translateX(200%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .rail-running::after {
+        animation: none;
+        width: 100%;
+        background: repeating-linear-gradient(
+            90deg, var(--status-running) 0 4px, transparent 4px 8px);
+    }
+}
+
 .tile-header {
     display: flex;
     align-items: center;

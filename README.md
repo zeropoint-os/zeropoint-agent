@@ -173,7 +173,16 @@ application-state database alongside the graph.
   the Resolve it recovers, so a stopped, dead or stale container is started
   or replaced instead of a persisted success being trusted. A container named
   `zeropoint-envoy` without the agent's ownership label is reported as a
-  conflict and never replaced.
+  conflict and never replaced. Converging Envoy (image pull, container
+  create and start, waiting for `LIVE`) shares one operation timeout,
+  `timeout` on `system/envoy` (default 3600 seconds, `-1` unlimited; seeded
+  from `ZEROPOINT_ENVOY_TIMEOUT`). Each Docker request is allowed exactly
+  what is left of it (never docker-py's 60-second default, and never past
+  the deadline), and nothing new is sent once it is spent, so slow roots
+  converge in the first Resolve. A create or start whose response is lost
+  is checked against Docker and retried; the fixed container name prevents
+  duplicates. If the timeout expires, the node reports which step timed out
+  and what it observed, and a later Resolve continues safely.
 - Tailscale is optional; ZeroPoint runs official Tailscale v1.104.7 pinned to
   the multi-arch OCI index
   `tailscale/tailscale@sha256:72c1e19e0aedca96b8533bbb0b4368564410ff20b17e53b804eb6c1f04a31be4`
@@ -218,7 +227,20 @@ Common environment variables include:
 |---|---|
 | `ZEROPOINT_ROOT_PATH` | Agent state root |
 | `ZEROPOINT_XDS_PORT` | Envoy xDS listener port |
+| `ZEROPOINT_ENVOY_TIMEOUT` | Seconds allowed for converging Envoy when `system/envoy` is first seeded (default 3600, `-1` unlimited) |
 | `ZEROPOINT_MDNS_ADVERTISE` | Enable or disable mDNS advertising |
+
+The WebUI shows Resolve status as a thin rail along the bottom of every
+tile. Each tile summarizes the node and everything it owns: nodes below it
+in the ID path, not nodes it is only linked to. While a Resolve is active
+the rail uses its command states; otherwise it uses the nodes' own
+statuses. When everything has succeeded the rail is one solid green line.
+Otherwise it shows one short segment of the same fixed length for each
+state present: red for error, yellow for waiting (reboot pending or
+paused), grey for queued, and a sliding marker for running. Segment length
+never reflects counts or progress. The rail is described for screen readers
+and on hover, and clicking it opens the tile as usual. The WebUI polls the
+Resolve every second while one is active and every five seconds otherwise.
 
 ## API examples
 
@@ -363,14 +385,26 @@ node reports success without touching the host.
 ## Release
 
 The package version is declared in `pyproject.toml`. Create a GitHub release
-whose tag matches that version, for example `v3.0.1`. The release workflow
+whose tag matches that version, for example `v3.0.2`. The release workflow
 validates the runtime, builds the production WebUI and stages it into the
 package (`scripts/stage-webui.py`), builds a universal wheel and source
 distribution, verifies both ship the WebUI and that the installed wheel serves
 it with the graph API (`scripts/verify-release.py`), and publishes the
 artifacts with the generated OpenAPI documents. The installed Agent serves the
-packaged WebUI at `/`; `ZEROPOINT_WEBUI_DIST` overrides it, and a checkout's
-`webui/dist` takes precedence during development.
+packaged WebUI at `/`; `ZEROPOINT_WEBUI_DIST` overrides it, and in a source
+checkout its own `webui/dist` (found relative to the package, never the working
+directory) takes precedence during development.
+
+Stale WebUI bundles cannot ship. The WebUI build writes `build-info.json`: a
+fingerprint of its inputs (`webui/build-inputs.json`, including the OpenAPI
+schema) and the SHA-256 of every emitted file. `stage-webui.py` refuses a
+`webui/dist` built from other sources, `verify-release.py artifacts` checks the
+wheel and sdist bundles against the current checkout, and the smoke test checks
+the installed Agent serves exactly those files. Bundle files are
+content-hashed and `index.html` is served `Cache-Control: no-cache`, so
+browsers never keep an old bundle after an upgrade. Rebuild the WebUI after
+changing the version or API (`pip install -e .` first in a development
+environment, so the generated schema carries the new version).
 
 To reproduce a release build locally:
 
@@ -378,6 +412,6 @@ To reproduce a release build locally:
 (cd webui && npm ci && npm run build)
 python scripts/stage-webui.py
 python -m build
-python scripts/verify-release.py artifacts dist 3.0.1
+python scripts/verify-release.py artifacts dist 3.0.2
 ```
 

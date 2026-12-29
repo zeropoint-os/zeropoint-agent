@@ -1,0 +1,13 @@
+{
+  "comment": "Everything the production WebUI bundle is built from. webpack records their fingerprint in dist/build-info.json; scripts/webui_build_info.py recomputes it so a bundle built from other sources is rejected.",
+  "files": [
+    "webui/package.json",
+    "webui/package-lock.json",
+    "webui/tsconfig.json",
+    "webui/webpack.config.js",
+    "webui/build-info.js",
+    "webui/build-inputs.json"
+  ],
+  "directories": ["webui/src"],
+  "openapi": "build/api/openapi.json"
+}
