@@ -45,6 +45,11 @@ class WebUIStaticTests(unittest.TestCase):
                 '<!doctype html><title>packaged</title>', encoding="utf-8",
             )
             (packaged / "index.js").write_text("// bundle", encoding="utf-8")
+            # A stale build in the working directory must never be served.
+            stale = Path(root) / "webui" / "dist"
+            stale.mkdir(parents=True)
+            (stale / "index.html").write_text("<title>stale</title>",
+                                              encoding="utf-8")
             env = {
                 "ZEROPOINT_ROOT_PATH": root,
                 "ZEROPOINT_MDNS_ADVERTISE": "0",
@@ -54,7 +59,9 @@ class WebUIStaticTests(unittest.TestCase):
             os.chdir(root)
             try:
                 with patch.dict(os.environ, env, clear=False), \
-                        patch("zeropoint_agent.server.PACKAGED_WEBUI_DIST", packaged):
+                        patch("zeropoint_agent.server.PACKAGED_WEBUI_DIST", packaged), \
+                        patch("zeropoint_agent.server.CHECKOUT_WEBUI_DIST",
+                              Path(root) / "no-checkout"):
                     os.environ.pop("ZEROPOINT_WEBUI_DIST", None)
                     app = create_app(node_runner=GraphOnlyRunner())
                     with TestClient(app) as client:
@@ -65,7 +72,60 @@ class WebUIStaticTests(unittest.TestCase):
 
         self.assertEqual(index.status_code, 200)
         self.assertIn("<title>packaged</title>", index.text)
+        self.assertEqual(index.headers["cache-control"], "no-cache")
         self.assertEqual(script.status_code, 200)
+        self.assertNotIn("cache-control", script.headers)
+
+    def test_stale_or_altered_bundles_are_rejected(self):
+        import hashlib
+        import json
+        import sys
+
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+        from webui_build_info import StaleBundle, check_bundle
+
+        files = {"index.html": b"<script src=index.abc.js>",
+                 "index.abc.js": b"bundle"}
+
+        def built(fingerprint, assets=files):
+            manifest = {"version": 1, "source_fingerprint": fingerprint,
+                        "assets": {name: hashlib.sha256(data).hexdigest()
+                                   for name, data in assets.items()}}
+            return {**assets, "build-info.json": json.dumps(manifest).encode()}
+
+        check_bundle("current", built("current"), "current")
+        cases = {
+            "built from older sources": (built("older"), "is stale"),
+            "file changed after build": (
+                {**built("current"), "index.abc.js": b"other"}, "differ"),
+            "file not from this build": (
+                {**built("current"), "index.old.js": b"old"}, "unexpected"),
+            "built file missing": (
+                {k: v for k, v in built("current").items()
+                 if k != "index.abc.js"}, "missing"),
+            "no manifest": (files, "no build-info.json"),
+        }
+        for case, (bundle, message) in cases.items():
+            with self.subTest(case), self.assertRaises(StaleBundle) as raised:
+                check_bundle(case, bundle, "current")
+            self.assertIn(message, str(raised.exception))
+
+    def test_source_fingerprint_tracks_webui_and_api_inputs(self):
+        import sys
+
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+        import webui_build_info
+
+        base = webui_build_info.source_fingerprint(lambda: b"{}\n")
+        self.assertEqual(base,
+                         webui_build_info.source_fingerprint(lambda: b"{}\n"))
+        self.assertNotEqual(
+            base, webui_build_info.source_fingerprint(lambda: b"{ }\n"))
+        with tempfile.TemporaryDirectory(
+                dir=webui_build_info.REPO_ROOT / "webui" / "src") as extra:
+            (Path(extra) / "new.ts").write_text("export {};\n")
+            self.assertNotEqual(
+                base, webui_build_info.source_fingerprint(lambda: b"{}\n"))
 
     def test_webui_has_no_node_kind_specific_confirmation_logic(self):
         """Confirmation is schema-driven: the UI never names it or the

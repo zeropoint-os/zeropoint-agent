@@ -17,6 +17,8 @@ import hashlib
 import json
 import logging
 import os
+import socket
+import threading
 import time
 from pathlib import Path
 from typing import Optional
@@ -177,21 +179,118 @@ SPEC_LABEL = "zeropoint.spec"
 
 # Envoy's admin /server_info state once it has its initial xDS configuration.
 LIVE = "LIVE"
-DEFAULT_STARTUP_TIMEOUT = 60.0
+# Budget for converging Envoy (image pull, create, start, LIVE). Slow roots
+# (USB) have taken ~10 minutes to pull and over a minute to create.
+DEFAULT_TIMEOUT = 3600.0
 POLL_INTERVAL = 0.5
+ADMIN_PROBE_TIMEOUT = 2.0
+
+# Clock seams (tests simulate slow daemons without real waiting).
+_monotonic = time.monotonic
+_sleep = time.sleep
 
 
-def _ensure_image(client, image: str) -> None:
+class EnvoyTimeout(EnvoyError):
+    """The operation budget expired; state is retry-safe and reported."""
+
+    def __init__(self, phase: str, timeout: float, info: Optional[dict] = None,
+                 detail: str = ""):
+        message = (
+            f"envoy {phase} did not complete within the {timeout:g}s "
+            "operation timeout"
+        )
+        if detail:
+            message += f" ({detail})"
+        message += "; Docker keeps working on it and a retry resumes safely"
+        super().__init__(message, info)
+        self.phase = phase
+        self.timeout = timeout
+
+
+class Deadline:
+    """One budget for every step of a convergence; ``timeout < 0`` is
+    unlimited."""
+
+    def __init__(self, timeout: float):
+        self.timeout = float(timeout)
+        self.end = None if self.timeout < 0 else _monotonic() + self.timeout
+
+    def remaining(self) -> Optional[float]:
+        if self.end is None:
+            return None
+        return max(0.0, self.end - _monotonic())
+
+    def expired(self) -> bool:
+        return self.end is not None and _monotonic() >= self.end
+
+    def cap(self, seconds: float) -> float:
+        """``seconds``, shortened to what is left of the budget."""
+        remaining = self.remaining()
+        return seconds if remaining is None else min(seconds, remaining)
+
+    def pause(self) -> None:
+        """Wait one poll interval, never past the deadline."""
+        _sleep(self.cap(POLL_INTERVAL))
+
+    def bound(self, client, phase: str, info: Optional[dict] = None) -> None:
+        """Admit the next Docker request only within the budget.
+
+        Raises :class:`EnvoyTimeout` once the budget is spent, so nothing new
+        is sent to the daemon; otherwise caps docker-py's request timeout at
+        exactly the remaining budget (``None``: no limit) instead of its
+        hidden 60s default.
+        """
+        remaining = self.remaining()
+        if remaining is not None and remaining <= 0:
+            raise EnvoyTimeout(phase, self.timeout, info)
+        api = getattr(client, "api", None)
+        if api is not None and hasattr(api, "timeout"):
+            api.timeout = remaining
+
+
+def _ambiguous(error: BaseException) -> bool:
+    """Did the request time out or race, leaving the daemon's outcome
+    unknown? Such errors are reconciled from Docker state and retried."""
+    if isinstance(error, (TimeoutError, socket.timeout)):
+        return True
+    try:
+        import requests  # type: ignore
+        if isinstance(error, (requests.exceptions.Timeout,
+                              requests.exceptions.ConnectionError)):
+            return True
+    except ImportError:  # pragma: no cover
+        pass
+    return getattr(error, "status_code", None) == 409
+
+
+def _ensure_image(client, image: str, deadline: Deadline) -> None:
+    deadline.bound(client, "image lookup", {"state": "absent", "image": image})
     try:
         client.images.get(image)
         return
     except Exception:
         pass
     logger.info("pulling envoy image %s", image)
-    try:
-        client.images.pull(image)
-    except Exception as e:
-        raise EnvoyError(f"envoy image {image} unavailable: {e}") from e
+    # docker-py pulls without any HTTP timeout; wait on it within the budget.
+    outcome: dict = {}
+
+    def pull() -> None:
+        try:
+            client.images.pull(image)
+        except BaseException as error:  # reported below
+            outcome["error"] = error
+
+    worker = threading.Thread(target=pull, name="envoy-image-pull",
+                              daemon=True)
+    worker.start()
+    worker.join(deadline.remaining())  # None: wait as long as it takes
+    if worker.is_alive():
+        # The daemon keeps pulling; a retry finds the image or waits again.
+        raise EnvoyTimeout("image pull", deadline.timeout,
+                           {"state": "pulling", "image": image})
+    if "error" in outcome:
+        error = outcome["error"]
+        raise EnvoyError(f"envoy image {image} unavailable: {error}") from error
 
 
 def _container_info(container, image: str = "") -> dict:
@@ -251,55 +350,151 @@ def _clean_temporaries(client) -> None:
             _remove(container, "stale temporary envoy container")
 
 
-def _find(client):
+def _find(client, deadline: Optional[Deadline] = None,
+          phase: str = "container inspect"):
     import docker.errors  # type: ignore
+    if deadline is not None:
+        deadline.bound(client, phase)
     try:
         return client.containers.get(CONTAINER_NAME)
     except docker.errors.NotFound:
         return None
 
 
-def _create(client, image, bootstrap, spec, http_port, https_port):
-    """Create the canonical container; a timed-out create is re-read."""
-    try:
-        return client.containers.create(
-            image=image,
-            name=CONTAINER_NAME,
-            command=["-c", "/etc/envoy/bootstrap.yaml", "--service-node",
-                     "zeropoint-node", "--service-cluster", "zeropoint-cluster"],
-            detach=True,
-            volumes={str(bootstrap): {
-                "bind": "/etc/envoy/bootstrap.yaml", "mode": "ro",
-            }},
-            ports={f"{http_port}/tcp": http_port,
-                   f"{https_port}/tcp": https_port,
-                   f"{ADMIN_PORT}/tcp": ADMIN_PORT},
-            restart_policy={"Name": "unless-stopped"},
-            network=NETWORK_NAME,
-            labels={OWNER_LABEL: OWNER_VALUE, SPEC_LABEL: spec},
-        )
-    except Exception as e:
-        # The daemon may have created it after the client gave up waiting
-        # (slow disk), or a concurrent attempt won the name. Either way the
-        # authoritative state is what the daemon now holds.
-        existing = _find(client)
-        if existing is not None and _labels(existing).get(SPEC_LABEL) == spec:
-            logger.warning(
-                "envoy create reported %s, but the container exists; "
-                "continuing with it", e,
+def _foreign(container) -> EnvoyError:
+    return EnvoyError(
+        f"a container named {CONTAINER_NAME!r} exists but is not "
+        f"owned by the agent (no {OWNER_LABEL}={OWNER_VALUE} label); "
+        "refusing to replace it. Remove it with `docker rm -f "
+        f"{CONTAINER_NAME}` to let the agent create its own.",
+        _container_info(container),
+    )
+
+
+def _create(client, deadline, image, bootstrap, spec, http_port, https_port):
+    """Create the canonical container within the budget.
+
+    A create whose response is lost (slow disk: the daemon keeps working
+    after the HTTP request times out) or that races another attempt is
+    reconciled from Docker: the deterministic name makes a duplicate
+    impossible, so the owned container is polled for and the create retried
+    until it appears or the budget expires.
+    """
+    attempt = 0
+    observed = "absent"
+    while True:
+        attempt += 1
+        deadline.bound(client, "container create", {"state": observed})
+        try:
+            return client.containers.create(
+                image=image,
+                name=CONTAINER_NAME,
+                command=["-c", "/etc/envoy/bootstrap.yaml", "--service-node",
+                         "zeropoint-node", "--service-cluster",
+                         "zeropoint-cluster"],
+                detach=True,
+                volumes={str(bootstrap): {
+                    "bind": "/etc/envoy/bootstrap.yaml", "mode": "ro",
+                }},
+                ports={f"{http_port}/tcp": http_port,
+                       f"{https_port}/tcp": https_port,
+                       f"{ADMIN_PORT}/tcp": ADMIN_PORT},
+                restart_policy={"Name": "unless-stopped"},
+                network=NETWORK_NAME,
+                labels={OWNER_LABEL: OWNER_VALUE, SPEC_LABEL: spec},
             )
-            return existing
-        raise EnvoyError(f"creating envoy container failed: {e}") from e
+        except Exception as error:
+            ambiguous = _ambiguous(error)
+            failure = error
+        try:
+            existing = _find(client, deadline, "container create")
+        except EnvoyError:
+            raise
+        except Exception as error:
+            if not _ambiguous(error):
+                raise EnvoyError(
+                    f"inspecting envoy container failed: {error}") from error
+            existing = None
+        if existing is not None:
+            observed = existing.status
+            if not _owned(existing):
+                raise _foreign(existing)
+            if _labels(existing).get(SPEC_LABEL) == spec:
+                logger.warning(
+                    "envoy create (attempt %d) reported %s, but the owned "
+                    "container exists; continuing with it", attempt, failure,
+                )
+                return existing
+        if not ambiguous:
+            raise EnvoyError(
+                f"creating envoy container failed: {failure}") from failure
+        if deadline.expired():
+            raise EnvoyTimeout(
+                "container create", deadline.timeout,
+                {"state": "absent" if existing is None else existing.status},
+                detail=f"last error: {failure}",
+            )
+        logger.warning(
+            "envoy create (attempt %d) is ambiguous (%s); polling Docker",
+            attempt, failure,
+        )
+        deadline.pause()
 
 
-def _start(container) -> None:
+def _reload(container, deadline: Deadline, phase: str) -> bool:
+    """Refresh container state; False if the daemon did not answer."""
+    deadline.bound(getattr(container, "client", None), phase,
+                   {"state": getattr(container, "status", "unknown"),
+                    "id": getattr(container, "id", "")})
     try:
-        container.start()
-    except Exception as e:
         container.reload()
-        if container.status != "running":
-            raise EnvoyError(f"starting envoy container failed: {e}") from e
-        logger.warning("envoy start reported %s, but it is running", e)
+        return True
+    except Exception as error:
+        if not _ambiguous(error):
+            raise
+        return False
+
+
+def _start(container, deadline: Deadline) -> None:
+    """Start the container within the budget; a lost or timed-out start is
+    verified against Docker and retried (starting a running container is a
+    no-op)."""
+    attempt = 0
+    while True:
+        attempt += 1
+        deadline.bound(getattr(container, "client", None), "container start",
+                       {"state": container.status, "id": container.id})
+        try:
+            container.start()
+            return
+        except Exception as error:
+            failure = error
+        answered = _reload(container, deadline, "container start")
+        if answered and container.status == "running":
+            logger.warning("envoy start reported %s, but it is running",
+                           failure)
+            return
+        if not _ambiguous(failure):
+            raise EnvoyError(
+                f"starting envoy container failed: {failure}") from failure
+        if deadline.expired():
+            raise EnvoyTimeout(
+                "container start", deadline.timeout,
+                _safe_info(container), detail=f"last error: {failure}",
+            )
+        logger.warning(
+            "envoy start (attempt %d) is ambiguous (%s); polling Docker",
+            attempt, failure,
+        )
+        deadline.pause()
+
+
+def _safe_info(container) -> dict:
+    try:
+        return _container_info(container)
+    except Exception:
+        return {"state": getattr(container, "status", "unknown"),
+                "id": getattr(container, "id", "")}
 
 
 def _admin_urls(container) -> list[str]:
@@ -315,38 +510,47 @@ def _admin_urls(container) -> list[str]:
     return urls
 
 
-def admin_state(container) -> Optional[str]:
+def admin_state(container, timeout: float = ADMIN_PROBE_TIMEOUT
+                ) -> Optional[str]:
     """Envoy's own initialization state from its admin ``/server_info``."""
     import urllib.request
 
+    if timeout <= 0:
+        return None
     for url in _admin_urls(container):
         try:
-            with urllib.request.urlopen(f"{url}/server_info", timeout=2) as r:
+            with urllib.request.urlopen(f"{url}/server_info",
+                                        timeout=timeout) as r:
                 return str(json.load(r).get("state") or "") or None
         except Exception:
             continue
     return None
 
 
-def _wait_live(container, timeout: float) -> dict:
-    """Wait until the container runs and Envoy reports LIVE.
-
-    ``timeout < 0`` waits indefinitely. Returns the final observation; the
-    caller decides whether it is converged.
-    """
-    deadline = None if timeout < 0 else time.monotonic() + timeout
-    while True:
-        info = _container_info(container)
-        info["envoy_state"] = (
-            admin_state(container) if info["state"] == "running" else None
-        )
-        if info["state"] == "running" and info["envoy_state"] == LIVE:
-            return info
-        if info["state"] in {"exited", "dead"}:
-            return info
-        if deadline is not None and time.monotonic() >= deadline:
-            return info
-        time.sleep(POLL_INTERVAL)
+def _wait_live(container, deadline: Deadline) -> dict:
+    """Wait until the container runs and Envoy reports LIVE, or the budget
+    expires. Returns the final observation; the caller decides whether it is
+    converged."""
+    info = {"state": getattr(container, "status", "unknown")}
+    while not deadline.expired():
+        deadline.bound(getattr(container, "client", None), "initialization",
+                       info)
+        try:
+            info = _container_info(container)
+        except Exception as error:
+            if not _ambiguous(error):
+                raise
+        else:
+            info["envoy_state"] = (
+                admin_state(container, deadline.cap(ADMIN_PROBE_TIMEOUT))
+                if info["state"] == "running" else None
+            )
+            if info["state"] == "running" and info["envoy_state"] == LIVE:
+                return info
+            if info["state"] in {"exited", "dead"}:
+                return info
+        deadline.pause()
+    return info
 
 
 def ensure_envoy(
@@ -354,87 +558,76 @@ def ensure_envoy(
     http_port: int = 80,
     https_port: int = 443,
     image: str = DEFAULT_IMAGE,
-    startup_timeout: float = DEFAULT_STARTUP_TIMEOUT,
+    timeout: float = DEFAULT_TIMEOUT,
 ) -> dict:
     """Converge the zeropoint-envoy container and verify Envoy is LIVE.
 
-    Idempotent and safe to retry after a crash or timeout: leftover
-    temporaries are removed, a canonical container from another spec or one
-    that never ran (``created``) or died is replaced, an existing matching
-    container is started, and the result is verified against Docker and
-    Envoy's admin state. Raises :class:`EnvoyError` unless the container is
-    running and Envoy reports ``LIVE`` within ``startup_timeout`` seconds
-    (``-1``: wait indefinitely).
+    Every step (image pull, create, start, LIVE verification) shares one
+    ``timeout``-second budget (``-1``: unlimited); Docker requests are bound
+    by what remains rather than docker-py's default. Idempotent and safe to
+    retry after a crash or timeout: owned leftovers are removed, a canonical
+    container from another spec or a dead one is replaced, an existing
+    matching container is started, and lost create/start responses are
+    reconciled from Docker. Raises :class:`EnvoyTimeout` when the budget
+    expires and :class:`EnvoyError` for anything else that is not a running,
+    LIVE Envoy.
     """
+    deadline = Deadline(timeout)
     client = _docker_client()
     if client is None:
         raise EnvoyError("docker is unavailable")
 
+    deadline.bound(client, "network lookup")
     gateway = _network_gateway(client) or "host.docker.internal"
     bootstrap = write_bootstrap(gateway, xds_port)
     spec = desired_spec(
         image, bootstrap.read_text(), xds_port, http_port, https_port,
     )
-    _ensure_image(client, image)
+    _ensure_image(client, image, deadline)
+    deadline.bound(client, "cleanup")
     _clean_temporaries(client)
 
-    container = _find(client)
+    container = _find(client, deadline)
     if container is not None:
         if not _owned(container):
-            raise EnvoyError(
-                f"a container named {CONTAINER_NAME!r} exists but is not "
-                f"owned by the agent (no {OWNER_LABEL}={OWNER_VALUE} label); "
-                "refusing to replace it. Remove it with `docker rm -f "
-                f"{CONTAINER_NAME}` to let the agent create its own.",
-                _container_info(container),
-            )
+            raise _foreign(container)
+        observed = {"state": container.status, "id": container.id}
         if _labels(container).get(SPEC_LABEL) != spec:
+            deadline.bound(client, "container replace", observed)
             _remove(container, "configuration changed")
             container = None
-        elif container.status in {"created", "dead", "removing"}:
-            # ``created``: a create (or run) was interrupted before start;
-            # nothing ran in it, so replacing it is safe and exact.
-            _remove(container, "never started or dead")
+        elif container.status in {"dead", "removing"}:
+            deadline.bound(client, "container replace", observed)
+            _remove(container, "dead")
             container = None
     if container is None:
         container = _create(
-            client, image, bootstrap, spec, http_port, https_port,
+            client, deadline, image, bootstrap, spec, http_port, https_port,
         )
         logger.info("created envoy container (id=%s)", container.short_id)
     if container.status == "paused":
+        deadline.bound(client, "container unpause",
+                       {"state": container.status, "id": container.id})
         container.unpause()
-    container.reload()
+    _reload(container, deadline, "container inspect")
     if container.status != "running":
-        _start(container)
+        # ``created`` (an earlier create completed late) starts in place.
+        _start(container, deadline)
 
-    info = _wait_live(container, startup_timeout)
-    if info["state"] != "running" or not info["runtime_generation"]:
+    info = _wait_live(container, deadline)
+    if info["state"] != "running" or not info.get("runtime_generation"):
+        if info["state"] not in {"exited", "dead"} and deadline.expired():
+            raise EnvoyTimeout("start", deadline.timeout, info)
         raise EnvoyError(
             f"envoy container is {info['state']}, not running", info,
         )
     if info.get("envoy_state") != LIVE:
-        raise EnvoyError(
-            "envoy is running but not initialized "
-            f"(admin state {info.get('envoy_state') or 'unreachable'} after "
-            f"{startup_timeout:g}s); it has not received its xDS "
-            "configuration", info,
+        raise EnvoyTimeout(
+            "initialization", deadline.timeout, info,
+            detail=(
+                "running but not initialized: admin state "
+                f"{info.get('envoy_state') or 'unreachable'}; it has not "
+                "received its xDS configuration"
+            ),
         )
-    return info
-
-
-def envoy_status() -> Optional[dict]:
-    """Return current state of the envoy container (or None)."""
-    client = _docker_client()
-    if client is None:
-        return None
-    try:
-        container = _find(client)
-    except Exception as e:
-        return {"state": "error", "error": str(e)}
-    if container is None:
-        return {"state": "not_running"}
-    info = _container_info(container)
-    info["envoy_state"] = (
-        admin_state(container) if info["state"] == "running" else None
-    )
     return info

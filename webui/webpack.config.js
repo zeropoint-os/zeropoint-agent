@@ -1,11 +1,14 @@
 const path = require('path');
 const HtmlWebpackPlugin = require('html-webpack-plugin');
 const MiniCssExtractPlugin = require('mini-css-extract-plugin');
+const { BuildInfoPlugin } = require('./build-info');
 
 module.exports = {
   entry: './src/index.tsx',
   output: {
-    filename: 'index.js',
+    // Content-hashed names: a browser can never pair a new index.html with
+    // an old cached bundle.
+    filename: 'index.[contenthash:12].js',
     path: path.resolve(__dirname, 'dist'),
     clean: true,
   },
@@ -37,6 +40,7 @@ module.exports = {
       template: './src/index.html',
       filename: 'index.html',
     }),
-    new MiniCssExtractPlugin({ filename: 'index.css' }),
+    new MiniCssExtractPlugin({ filename: 'index.[contenthash:12].css' }),
+    new BuildInfoPlugin(),
   ],
 };

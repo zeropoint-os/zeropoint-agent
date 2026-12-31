@@ -1,4 +1,8 @@
+import { useContext } from 'preact/hooks';
 import type { DagNode } from './types';
+import {
+    ResolveStatusContext, railLabel, railStates,
+} from './resolveStatus';
 import { getNodeSubtitle } from './nodeTypes/registry';
 
 interface TileProps {
@@ -33,6 +37,8 @@ export function displayName(node: DagNode): string {
 export function Tile({ node, onClick }: TileProps) {
     const title = displayName(node);
     const value = getNodeSubtitle(node) ?? tileValue(node, title);
+    const states = railStates(useContext(ResolveStatusContext).get(node.id));
+    const label = railLabel(states);
 
     return (
         <div class="tile" onClick={onClick}>
@@ -40,6 +46,21 @@ export function Tile({ node, onClick }: TileProps) {
                 <div class="tile-name" title={title}>{title}</div>
             </div>
             {value && <div class="tile-value" title={value}>{value}</div>}
+            {/* Informational only: one fixed-length segment per state
+                present in the owned subtree; never counts or progress. */}
+            <div
+                class="tile-rail"
+                role="img"
+                aria-label={label}
+                title={label}
+                data-states={states.length ? states.join(' ') : 'success'}
+            >
+                {states.length === 0
+                    ? <span class="rail-segment rail-success" />
+                    : states.map(state => (
+                        <span key={state} class={`rail-segment rail-${state}`} />
+                    ))}
+            </div>
         </div>
     );
 }

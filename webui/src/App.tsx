@@ -1,5 +1,8 @@
-import { useState, useEffect } from 'preact/hooks';
-import { getGraph, getHealth, startResolve } from '@zeropoint/api-client';
+import { useState, useEffect, useMemo, useRef } from 'preact/hooks';
+import {
+    getGraph, getHealth, getResolve, startResolve,
+} from '@zeropoint/api-client';
+import type { ResolveResponse } from '@zeropoint/api-client';
 import type { DagNode, DagEdge, HealthResponse } from './types';
 import type { NodeTypeSchema } from './nodeSchemas';
 import { fetchNodeTypes } from './nodeSchemas';
@@ -7,6 +10,13 @@ import { NodeDetail } from './NodeDetail';
 import { NewNodePage } from './NewNodePage';
 import { Tile, displayName } from './Tile';
 import { getNodeCreator } from './nodeTypes/registry';
+import {
+    ResolveStatusContext, isActiveResolve, projectStatuses,
+} from './resolveStatus';
+
+/** Resolve polling: prompt while one is active, relaxed otherwise. */
+export const ACTIVE_RESOLVE_POLL_MS = 1000;
+export const IDLE_RESOLVE_POLL_MS = 5000;
 
 function childrenMap(edges: DagEdge[]): Map<string, string[]> {
     const m = new Map<string, string[]>();
@@ -129,7 +139,30 @@ export function App() {
         });
     };
 
+    const [resolve, setResolve] = useState<ResolveResponse | null>(null);
+    const wakeResolvePoll = useRef<() => void>(() => {});
+
+    const loadResolve = async (): Promise<ResolveResponse | null> => {
+        const result = await getResolve();
+        if (result.error) {
+            if (result.response?.status === 404) {
+                setResolve(null);
+                return null;
+            }
+            throw result.error;
+        }
+        const value = result.data ?? null;
+        setResolve(value);
+        return value;
+    };
+
     const load = async () => {
+        // Any change (resolve, edit, delete) may start or extend a Resolve.
+        wakeResolvePoll.current();
+        await loadGraphOnly();
+    };
+
+    const loadGraphOnly = async () => {
         try {
             const [graphResult, healthResult] = await Promise.all([getGraph(), getHealth()]);
             if (graphResult.error) throw graphResult.error;
@@ -146,10 +179,43 @@ export function App() {
     };
 
     useEffect(() => {
-        load();
-        const interval = setInterval(load, 5000);
+        void loadGraphOnly();
+        const interval = setInterval(loadGraphOnly, 5000);
         return () => clearInterval(interval);
     }, []);
+
+    useEffect(() => {
+        let stopped = false;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        let wasActive = false;
+        const tick = async () => {
+            clearTimeout(timer);
+            let active = wasActive;
+            try {
+                active = isActiveResolve(await loadResolve());
+            } catch (e) {
+                console.error('Failed to load Resolve:', e);
+            }
+            if (stopped) return;
+            if (wasActive && !active) {
+                // Finished: show the graph's settled statuses right away.
+                void loadGraphOnly();
+            }
+            wasActive = active;
+            timer = setTimeout(
+                tick, active ? ACTIVE_RESOLVE_POLL_MS : IDLE_RESOLVE_POLL_MS);
+        };
+        wakeResolvePoll.current = () => { void tick(); };
+        void tick();
+        return () => {
+            stopped = true;
+            clearTimeout(timer);
+            wakeResolvePoll.current = () => {};
+        };
+    }, []);
+
+    const resolveStatuses = useMemo(
+        () => projectStatuses(nodes, resolve), [nodes, resolve]);
 
     const nodeMap = new Map(nodes.map(n => [n.id, n]));
     const cm = childrenMap(edges);
@@ -195,6 +261,7 @@ export function App() {
     }
 
     return (
+        <ResolveStatusContext.Provider value={resolveStatuses}>
         <div class="app">
             <div class="title-bar">
                 <div class="title">zeropoint</div>
@@ -295,6 +362,7 @@ export function App() {
                 <button class="btn primary" onClick={handleResolve}>⚡ resolve</button>
             </div>
         </div>
+        </ResolveStatusContext.Provider>
     );
 }
 

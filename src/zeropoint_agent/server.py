@@ -48,6 +48,10 @@ from zeropoint_agent.xds.runner import XdsRunner
 from zeropoint_agent.xds.rehydrate import republish_applied
 
 PACKAGED_WEBUI_DIST = Path(__file__).resolve().parent / "webui"
+# A source checkout's build (src/zeropoint_agent -> <checkout>/webui/dist).
+# Located from this package, never the working directory, so an installed
+# Agent cannot pick up an unrelated, stale webui/dist.
+CHECKOUT_WEBUI_DIST = Path(__file__).resolve().parents[2] / "webui" / "dist"
 
 
 def _webui_dist() -> Path | None:
@@ -56,10 +60,21 @@ def _webui_dist() -> Path | None:
     if override:
         path = Path(override)
         return path if path.is_dir() else None
-    for path in (Path("webui/dist"), PACKAGED_WEBUI_DIST):
+    for path in (CHECKOUT_WEBUI_DIST, PACKAGED_WEBUI_DIST):
         if (path / "index.html").is_file():
             return path
     return None
+
+
+class _WebUIFiles(StaticFiles):
+    """Static WebUI whose HTML is always revalidated: index.html names the
+    current content-hashed bundle, so a cached copy would pin an old one."""
+
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        if response.headers.get("content-type", "").startswith("text/html"):
+            response.headers["Cache-Control"] = "no-cache"
+        return response
 
 
 class _ColoredFormatter(logging.Formatter):
@@ -232,7 +247,7 @@ def create_app(*, node_runner: NodeRunner | None = None) -> FastAPI:
     if webui_dist is not None:
         app.mount(
             "/",
-            StaticFiles(directory=webui_dist, html=True),
+            _WebUIFiles(directory=webui_dist, html=True),
             name="webui",
         )
 
@@ -307,6 +322,12 @@ def create_app(*, node_runner: NodeRunner | None = None) -> FastAPI:
                                 os.environ.get(
                                     "ZEROPOINT_XDS_PORT",
                                     "18000",
+                                )
+                            ),
+                            timeout=float(
+                                os.environ.get(
+                                    "ZEROPOINT_ENVOY_TIMEOUT",
+                                    "3600",
                                 )
                             ),
                         ),

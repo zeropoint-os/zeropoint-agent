@@ -44,8 +44,9 @@ class SystemEnvoy(INode[Any, SystemEnvoyResult]):
     xds_port: int = readonly(default=18000)
     http_port: int = readonly(default=80)
     https_port: int = readonly(default=443)
-    # Seconds to wait for Envoy to become LIVE; -1 waits indefinitely.
-    startup_timeout: float = readonly(default=60.0)
+    # One budget in seconds for converging Envoy: image pull, container
+    # create/start and waiting for LIVE. -1 waits indefinitely.
+    timeout: float = readonly(default=3600.0)
 
     def _result(self, info: dict) -> SystemEnvoyResult:
         return SystemEnvoyResult(
@@ -61,23 +62,23 @@ class SystemEnvoy(INode[Any, SystemEnvoyResult]):
 
     def resolve(self, input: Any) -> NodeResult[SystemEnvoyResult]:
         from zeropoint_agent.envoy_manager import (
-            LIVE, EnvoyError, ensure_envoy, envoy_status,
+            LIVE, EnvoyError, ensure_envoy,
         )
         try:
             info = ensure_envoy(
                 xds_port=self.xds_port,
                 http_port=self.http_port,
                 https_port=self.https_port,
-                startup_timeout=self.startup_timeout,
+                timeout=self.timeout,
             )
         except EnvoyError as error:
-            observed = envoy_status() or error.info
-            return NodeResult.failed(str(error), self._result(observed or {}))
+            # Report what was observed within the budget; probing Docker
+            # again here would outlive the operation timeout.
+            return NodeResult.failed(str(error), self._result(error.info))
         except Exception as error:
             logger.exception("ensure_envoy failed")
-            observed = envoy_status() or {}
             return NodeResult.failed(
-                f"ensuring envoy failed: {error}", self._result(observed),
+                f"ensuring envoy failed: {error}", self._result({}),
             )
         result = self._result(info)
         # Never report success for anything but a verified, live runtime.

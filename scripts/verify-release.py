@@ -3,14 +3,17 @@
 
     verify-release.py artifacts DIST_DIR VERSION
         Check that the wheel and sdist for VERSION contain the production
-        WebUI index and every local asset it references.
+        WebUI index and every local asset it references, and that their
+        bundle was built from this checkout's sources (build manifest
+        fingerprint and per-file hashes).
 
     verify-release.py smoke VERSION
         Check the installed ``zeropoint-agent`` console script, then start the
         installed Agent (from this interpreter's environment) through
         ``test-agent.py`` — which injects a fake node runner so no Resolve
         touches the host — against a fresh temporary state directory, outside
-        any checkout, and check the WebUI, its assets, and the graph API.
+        any checkout, and check the graph API and that it serves exactly the
+        packaged, current WebUI bundle with ``index.html`` uncached.
 """
 
 from __future__ import annotations
@@ -28,6 +31,11 @@ import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from webui_build_info import (  # noqa: E402
+    check_bundle, directory_files, source_fingerprint,
+)
 
 ASSET_RE = re.compile(r"""(?:src|href)=["']?([^"'\s>]+)""")
 
@@ -56,6 +64,7 @@ def verify_artifacts(dist: Path, version: str) -> None:
         if not path.is_file():
             raise SystemExit(f"missing release artifact: {path}")
 
+    fingerprint = source_fingerprint()
     with zipfile.ZipFile(wheel) as zf:
         names = set(zf.namelist())
         prefix = "zeropoint_agent/webui/"
@@ -64,7 +73,11 @@ def verify_artifacts(dist: Path, version: str) -> None:
         missing = [a for a in assets if f"{prefix}{a}" not in names]
         if missing:
             raise SystemExit(f"{wheel.name}: missing WebUI assets {missing}")
-    print(f"{wheel.name}: index.html + {assets}")
+        bundle = {name[len(prefix):]: zf.read(name) for name in names
+                  if name.startswith(prefix) and not name.endswith("/")}
+    check_bundle(wheel.name, bundle, fingerprint)
+    print(f"{wheel.name}: index.html + {assets}, current sources "
+          f"{fingerprint[:12]}")
 
     with tarfile.open(sdist) as tf:
         names = set(tf.getnames())
@@ -73,7 +86,12 @@ def verify_artifacts(dist: Path, version: str) -> None:
         missing = [a for a in assets if f"{prefix}{a}" not in names]
         if missing:
             raise SystemExit(f"{sdist.name}: missing WebUI assets {missing}")
-    print(f"{sdist.name}: index.html + {assets}")
+        bundle = {member.name[len(prefix):]: tf.extractfile(member).read()
+                  for member in tf.getmembers()
+                  if member.name.startswith(prefix) and member.isfile()}
+    check_bundle(sdist.name, bundle, fingerprint)
+    print(f"{sdist.name}: index.html + {assets}, current sources "
+          f"{fingerprint[:12]}")
 
 
 def _get(url: str) -> tuple[int, str, bytes]:
@@ -82,6 +100,11 @@ def _get(url: str) -> tuple[int, str, bytes]:
             return resp.status, resp.headers.get("content-type", ""), resp.read()
     except urllib.error.HTTPError as exc:
         return exc.code, exc.headers.get("content-type", ""), exc.read()
+
+
+def _headers(url: str) -> dict:
+    with urllib.request.urlopen(url, timeout=10) as resp:
+        return {k.lower(): v for k, v in resp.headers.items()}
 
 
 def _free_port() -> int:
@@ -95,6 +118,8 @@ def smoke(version: str) -> None:
 
     package_dir = Path(zeropoint_agent.__file__).resolve().parent
     print(f"zeropoint_agent imported from {package_dir}")
+    packaged = directory_files(package_dir / "webui")
+    check_bundle("installed WebUI", packaged, source_fingerprint())
     agent = Path(sys.executable).parent / "zeropoint-agent"
     if not agent.is_file():
         raise SystemExit(f"installed console script not found: {agent}")
@@ -144,11 +169,17 @@ def smoke(version: str) -> None:
             html = body.decode()
             if status != 200 or "text/html" not in ctype or 'id=root' not in html.replace('"', ""):
                 raise SystemExit(f"GET / -> {status} {ctype}: {html[:200]!r}")
-            print(f"GET / -> {status} {ctype}")
+            if body != packaged["index.html"]:
+                raise SystemExit("GET / does not serve the packaged index.html")
+            cache = _headers(f"{base}/").get("cache-control", "")
+            if "no-cache" not in cache:
+                raise SystemExit(f"GET / Cache-Control is {cache!r}, not no-cache")
+            print(f"GET / -> {status} {ctype}, Cache-Control {cache}")
             for asset in local_assets(html):
                 status, ctype, body = _get(f"{base}/{asset}")
-                if status != 200 or not body:
-                    raise SystemExit(f"GET /{asset} -> {status}")
+                if status != 200 or body != packaged.get(asset):
+                    raise SystemExit(
+                        f"GET /{asset} -> {status}: not the packaged bundle")
                 print(f"GET /{asset} -> {status} {ctype} ({len(body)} bytes)")
 
             status, _, body = _get(f"{base}/api/meta")
